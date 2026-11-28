@@ -3,6 +3,8 @@ import { createServer as createHttpServer, type IncomingMessage } from "node:htt
 import { createServer as createHttpsServer } from "node:https";
 import { connect, type Socket } from "node:net";
 
+import { checkGracePeriod, createLifecycle, createProbe } from "../lifecycle/lifecycle.ts";
+
 export class ConnectConfigurationError extends Error {}
 
 export type ConnectOptions = {
@@ -11,11 +13,14 @@ export type ConnectOptions = {
   port?: number;
   tls?: { cert: Buffer; key: Buffer };
   openConnection?: (hostname: string, port: number) => Socket;
+  shutdownGraceMs?: number;
 };
 
 export type ConnectProxy = {
   url: string;
   close: () => Promise<void>;
+  shutdown: () => Promise<void>;
+  drain: () => Promise<void>;
 };
 
 function openConnection(hostname: string, port: number): Socket {
@@ -44,6 +49,11 @@ function reject(socket: Socket, status: number): void {
 export async function startConnectProxy(options: ConnectOptions): Promise<ConnectProxy> {
   const hostname = options.hostname ?? "127.0.0.1";
   const port = options.port ?? 8444;
+  const shutdownGraceMs = options.shutdownGraceMs ?? 25000;
+  if (!checkGracePeriod(shutdownGraceMs)) {
+    throw new ConnectConfigurationError("SHUTDOWN_GRACE_MS must be an integer between 0 and 600000");
+  }
+  const lifecycle = createLifecycle(shutdownGraceMs);
   const loopback = ["127.0.0.1", "localhost", "::1"].includes(hostname);
   if (options.gatewayToken.length < 32 || [...options.gatewayToken].some((char) => char.charCodeAt(0) <= 32 || char.charCodeAt(0) >= 127)) {
     throw new ConnectConfigurationError("GATEWAY_TOKEN must contain at least 32 printable ASCII characters without spaces");
@@ -59,6 +69,21 @@ export async function startConnectProxy(options: ConnectOptions): Promise<Connec
   const destinations = new Set(["platform.claude.com:443", "claude.ai:443", "claude.com:443"]);
   const server = options.tls ? createHttpsServer(options.tls) : createHttpServer();
   const sockets = new Set<Socket>();
+  let closing: Promise<void> | undefined;
+  function close(): Promise<void> {
+    if (closing === undefined) {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      closing = new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    return closing;
+  }
+  lifecycle.signal.addEventListener("abort", () => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+  }, { once: true });
   server.maxHeadersCount = 32;
   server.headersTimeout = 10000;
   server.requestTimeout = 10000;
@@ -72,7 +97,15 @@ export async function startConnectProxy(options: ConnectOptions): Promise<Connec
     socket.on("close", () => sockets.delete(socket));
     socket.setTimeout(60000, () => socket.destroy());
   });
-  server.on("request", (_req, res) => {
+  server.on("request", (req, res) => {
+    const probe = req.url === "/ping" || req.url === "/ready"
+      ? createProbe({ method: req.method ?? "", url: `http://127.0.0.1${req.url}` }, lifecycle.draining)
+      : undefined;
+    if (probe !== undefined) {
+      res.writeHead(probe.status, Object.fromEntries(probe.headers));
+      probe.text().then((body) => res.end(body)).catch(() => res.end());
+      return;
+    }
     res.writeHead(405, { "content-length": "0", connection: "close" });
     res.end();
   });
@@ -84,11 +117,17 @@ export async function startConnectProxy(options: ConnectOptions): Promise<Connec
       reject(client, 407);
       return;
     }
+    if (lifecycle.draining) {
+      reject(client, 503);
+      return;
+    }
     if (req.url === undefined || !destinations.has(req.url)) {
       reject(client, 403);
       return;
     }
     client.pause();
+    const finish = lifecycle.enter();
+    client.once("close", finish);
     const remote = (options.openConnection ?? openConnection)(req.url.slice(0, -4), 443);
     sockets.add(remote);
     let connected = false;
@@ -137,13 +176,19 @@ export async function startConnectProxy(options: ConnectOptions): Promise<Connec
   if (address === null || typeof address === "string") {
     throw new ConnectConfigurationError("CONNECT listener address unavailable");
   }
+  let stopping: Promise<void> | undefined;
+  function drain(): Promise<void> {
+    return lifecycle.shutdown(async (): Promise<void> => {});
+  }
   return {
     url: `${options.tls ? "https" : "http"}://${hostname.includes(":") ? `[${hostname}]` : hostname}:${address.port}`,
-    async close(): Promise<void> {
-      for (const socket of sockets) {
-        socket.destroy();
+    close,
+    drain,
+    shutdown(): Promise<void> {
+      if (stopping === undefined) {
+        stopping = drain().then(close);
       }
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      return stopping;
     },
   };
 }

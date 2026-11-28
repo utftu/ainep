@@ -30,7 +30,7 @@ function validateRequest(req: Request): ProviderError | undefined {
   return;
 }
 
-function buildHeaders(req: Request): Headers {
+async function prepareRequest(req: Request, _signal: AbortSignal): Promise<Headers> {
   // Forward client OAuth only to the fixed upstream; the separate gateway secret stays here.
   const headers = new Headers({
     "content-type": "application/json",
@@ -66,11 +66,12 @@ function buildResponseHeaders(response: Response): Headers {
 export const claudeProvider: Provider = {
   id: "claude",
   origin: "https://api.anthropic.com",
+  gatewayAuth: "x-gateway-token",
   routes: [
-    { name: "messages", path: "/claude/v1/messages", upstreamPath: "/v1/messages", checkBody: (value) => checkRequestSchema(value, "messages") },
-    { name: "count_tokens", path: "/claude/v1/messages/count_tokens", upstreamPath: "/v1/messages/count_tokens", checkBody: (value) => checkRequestSchema(value, "count_tokens") },
+    { name: "messages", method: "POST", path: "/claude/v1/messages", upstreamPath: "/v1/messages", checkBody: (value) => checkRequestSchema(value, "messages") },
+    { name: "count_tokens", method: "POST", path: "/claude/v1/messages/count_tokens", upstreamPath: "/v1/messages/count_tokens", checkBody: (value) => checkRequestSchema(value, "count_tokens") },
   ],
   validateRequest,
-  buildHeaders,
+  prepareRequest,
   buildResponseHeaders,
 };

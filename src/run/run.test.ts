@@ -36,12 +36,24 @@ test("client environment replaces conflicting routes without mutating the parent
 test("launcher rejects unsafe origins and TLS settings without exposing values", () => {
   for (const name of ["GATEWAY_URL", "CONNECT_PROXY_URL"]) {
     for (const value of [undefined, "not-an-origin", "http://remote.example", "https://secret@host.example", "https://host.example/claude", "https://host.example/?secret", "https://host.example/#secret"]) {
+      if (name === "CONNECT_PROXY_URL" && value === undefined) {
+        continue;
+      }
       expect(() => createClientEnv({ ...config, [name]: value })).toThrow(name);
     }
   }
   expect(() => createClientEnv({ ...config, GATEWAY_TOKEN: "short-secret" })).toThrow("at least 32");
   expect(() => createClientEnv({ ...config, NODE_TLS_REJECT_UNAUTHORIZED: "0" })).toThrow("TLS certificate verification");
   expect(createClientEnv({ ...config, GATEWAY_URL: "http://127.0.0.1:8443", CONNECT_PROXY_URL: "http://[::1]:8444" }).ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:8443/claude");
+});
+
+test("the launcher uses the gateway origin for CONNECT unless explicitly overridden", () => {
+  const client = createClientEnv({ GATEWAY_URL: "https://ainep.example", GATEWAY_TOKEN: token });
+  expect(client.ANTHROPIC_BASE_URL).toBe("https://ainep.example/claude");
+  const proxy = new URL(client.HTTPS_PROXY!);
+  expect(proxy.origin).toBe("https://ainep.example");
+  expect(proxy.username).toBe("ainep");
+  expect(decodeURIComponent(proxy.password)).toBe(token);
 });
 
 async function createFixture(source: string): Promise<string> {

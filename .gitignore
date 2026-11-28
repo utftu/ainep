@@ -5,3 +5,8 @@ dist/
 certs/
 *.log
 *.tgz
+credentials.json
+host.json
+session.lock
+credentials.json.*.tmp
+host.json.*.tmp

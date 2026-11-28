@@ -38,3 +38,13 @@ test("CLI explains missing TLS pair without exposing file paths or tokens", asyn
   expect(result.stderr).not.toContain(token);
   expect(result.stderr).not.toContain("/synthetic/");
 });
+
+test("CLI validates API limit environment values without printing them", async () => {
+  for (const name of ["GATEWAY_MAX_IN_FLIGHT", "GATEWAY_REQUEST_TIMEOUT_MS"]) {
+    const result = await runCli({ GATEWAY_TOKEN: "fixture-limit-secret-00000000000000000000", [name]: "private-invalid-limit" });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(name);
+    expect(result.stderr).not.toContain("private-invalid-limit");
+    expect(result.stderr).not.toContain("fixture-limit-secret");
+  }
+});

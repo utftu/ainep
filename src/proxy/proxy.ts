@@ -1,9 +1,14 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { isAbsolute } from "node:path";
 import type { Server, TLSOptions } from "bun";
 import { createServer, H11, type WsData } from "h11";
 
+import { checkGracePeriod, createLifecycle, createProbe, type Lifecycle } from "../lifecycle/lifecycle.ts";
+import { getChatGptAccessToken } from "../chatgpt-auth/chatgpt-auth.ts";
+import { getChatGptAuthDirectory } from "../chatgpt-auth/storage.ts";
+import { createChatGptProvider, type ChatGptTokenSource } from "../providers/chatgpt/chatgpt.ts";
 import { claudeProvider } from "../providers/claude/claude.ts";
-import type { Provider, ProviderRoute } from "../providers/provider.ts";
+import type { Provider, ProviderError, ProviderRoute } from "../providers/provider.ts";
 
 import { sanitizeBody } from "../privacy/privacy.ts";
 
@@ -17,8 +22,15 @@ export type ProxyOptions = {
   upstreamOrigins?: Record<string, string>;
   maxBodyBytes?: number;
   requestTimeoutMs?: number;
+  maxInFlight?: number;
+  shutdownGraceMs?: number;
+  closeConnections?: boolean;
+  chatGptAuthDirectory?: string;
+  chatGptAccessToken?: ChatGptTokenSource;
   log?: (event: ProxyEvent) => void;
 };
+
+export type ProxyServer = Server<WsData> & { shutdown: () => Promise<void>; drain: () => Promise<void> };
 
 export type ProxyEvent = {
   provider: string;
@@ -44,50 +56,158 @@ function checkToken(token: string): boolean {
   return true;
 }
 
-function createError(status: number, message: string): Response {
-  return Response.json({ type: "error", error: { type: "gateway_error", message } }, {
+function createError({ status, message, code }: ProviderError): Response {
+  return Response.json({ type: "error", error: { type: "gateway_error", message, code } }, {
     status,
     headers: { "cache-control": "no-store" },
   });
 }
 
-function authenticate(req: Request, expectedHash: Buffer): boolean {
-  const token = req.headers.get("x-gateway-token");
-  if (token === null) {
+function createCancellationError(req: Request, shutdown: AbortSignal): Response {
+  if (req.signal.aborted) {
+    return createError({ status: 499, message: "Client disconnected", code: "client_disconnected" });
+  }
+  if (shutdown.aborted) {
+    return createError({ status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" });
+  }
+  return createError({ status: 504, message: "Request deadline exceeded", code: "upstream_timeout" });
+}
+
+function authenticate({ req, expectedHash, scheme }: { req: Request; expectedHash: Buffer; scheme: Provider["gatewayAuth"] }): boolean {
+  const authorization = req.headers.get("authorization");
+  const token = scheme === "bearer" ? (authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined) : req.headers.get("x-gateway-token");
+  if (token === null || token === undefined) {
     return false;
   }
   const actualHash = createHash("sha256").update(token).digest();
   return timingSafeEqual(actualHash, expectedHash);
 }
 
-async function readBody(req: Request, maxBodyBytes: number): Promise<Buffer<ArrayBuffer> | Response> {
+async function readBody({ req, maxBodyBytes, signal, shutdown }: { req: Request; maxBodyBytes: number; signal: AbortSignal; shutdown: AbortSignal }): Promise<Buffer<ArrayBuffer> | Response> {
   if (Number(req.headers.get("content-length")) > maxBodyBytes) {
-    return createError(413, "Request body is too large");
+    return createError({ status: 413, message: "Request body is too large", code: "body_too_large" });
   }
   if (req.body === null) {
-    return createError(400, "Request body is required");
+    return createError({ status: 400, message: "Request body is required", code: "unsupported_request" });
   }
   // Read the original Request: h11's size-limit module currently drops its AbortSignal.
   const reader = req.body.getReader();
+  const cancel = (): void => { reader.cancel().catch(() => undefined); };
+  signal.addEventListener("abort", cancel, { once: true });
   const chunks: Uint8Array[] = [];
   let size = 0;
-  while (true) {
-    const chunk = await reader.read().catch(() => undefined);
-    if (chunk === undefined) {
-      reader.releaseLock();
-      return createError(400, "Request body could not be read");
+  if (signal.aborted) {
+    cancel();
+  }
+  try {
+    while (true) {
+      const chunk = await reader.read().catch(() => undefined);
+      if (signal.aborted) {
+        return createCancellationError(req, shutdown);
+      }
+      if (chunk === undefined) {
+        return createError({ status: 400, message: "Request body could not be read", code: "unsupported_request" });
+      }
+      if (chunk.done) {
+        return Buffer.concat(chunks, size);
+      }
+      size += chunk.value.byteLength;
+      if (size > maxBodyBytes) {
+        await reader.cancel().catch(() => undefined);
+        return createError({ status: 413, message: "Request body is too large", code: "body_too_large" });
+      }
+      chunks.push(chunk.value);
     }
-    if (chunk.done) {
-      reader.releaseLock();
-      return Buffer.concat(chunks, size);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
+}
+
+function trackResponse(body: ReadableStream<Uint8Array>, options: { signal: AbortSignal; finish: () => void }): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let finished = false;
+  let cancelling = false;
+  let cancelled: Promise<void> | undefined;
+  function finish(): void {
+    if (finished) {
+      return;
     }
-    size += chunk.value.byteLength;
-    if (size > maxBodyBytes) {
-      await reader.cancel().catch(() => undefined);
-      reader.releaseLock();
-      return createError(413, "Request body is too large");
+    finished = true;
+    options.signal.removeEventListener("abort", cancel);
+    options.finish();
+  }
+  function cancel(): Promise<void> {
+    if (!cancelling) {
+      cancelling = true;
+      cancelled = reader.cancel().catch(() => undefined).finally(finish);
     }
-    chunks.push(chunk.value);
+    return cancelled!;
+  }
+  options.signal.addEventListener("abort", cancel, { once: true });
+  if (options.signal.aborted) {
+    cancel();
+  }
+  return new ReadableStream({
+    async pull(controller): Promise<void> {
+      const chunk = await reader.read().catch(() => undefined);
+      if (chunk === undefined) {
+        controller.error(new Error("Response stream interrupted"));
+        if (!cancelling) {
+          finish();
+        }
+      } else if (chunk.done) {
+        controller.close();
+        if (!cancelling) {
+          finish();
+        }
+      } else {
+        controller.enqueue(chunk.value);
+      }
+    },
+    async cancel(): Promise<void> {
+      await cancel();
+    },
+  });
+}
+
+async function handleRequest(req: Request, options: Omit<Parameters<typeof forwardRequest>[1], "signal" | "expire"> & { requestTimeoutMs: number; maxInFlight: number }, lifecycle: Lifecycle): Promise<Response> {
+  if (lifecycle.draining) {
+    return createError({ status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" });
+  }
+  if (lifecycle.active >= options.maxInFlight) {
+    const response = createError({ status: 429, message: "Gateway is busy. Retry later", code: "gateway_busy" });
+    response.headers.set("retry-after", "1");
+    return response;
+  }
+  const leave = lifecycle.enter();
+  const deadline = new AbortController();
+  const expiresAt = performance.now() + options.requestTimeoutMs;
+  const timer = setTimeout(() => deadline.abort(), options.requestTimeoutMs);
+  const signal = AbortSignal.any([req.signal, lifecycle.signal, deadline.signal]);
+  function expire(): void {
+    if (performance.now() >= expiresAt) {
+      deadline.abort();
+    }
+  }
+  function finish(): void {
+    clearTimeout(timer);
+    leave();
+  }
+  let streaming = false;
+  try {
+    const response = await forwardRequest(req, { ...options, signal, expire });
+    if (response.body === null) {
+      return response;
+    }
+    const responseSignal = signal.aborted ? AbortSignal.any([req.signal, lifecycle.signal]) : signal;
+    const body = trackResponse(response.body, { signal: responseSignal, finish });
+    streaming = true;
+    return new Response(body, { status: response.status, headers: response.headers });
+  } finally {
+    if (!streaming) {
+      finish();
+    }
   }
 }
 
@@ -114,74 +234,221 @@ function streamResponse(body: ReadableStream<Uint8Array>, cancellation: AbortCon
   });
 }
 
+function checkSsePrefix(prefix: string): boolean | undefined {
+  const lines = prefix.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    if (line === "" || line.startsWith(":")) {
+      continue;
+    }
+    const complete = i < lines.length - 1;
+    if (line.startsWith("event:")) {
+      if (!complete) {
+        return;
+      }
+      const event = line.slice(6).trim();
+      if (event !== "error" && !event.startsWith("response.")) {
+        return false;
+      }
+      continue;
+    }
+    if (line.startsWith("data:") && line.slice(5).trimStart().startsWith("{")) {
+      return true;
+    }
+    if (complete) {
+      return false;
+    }
+    return;
+  }
+  return;
+}
+
+async function recognizeSse(body: ReadableStream<Uint8Array<ArrayBuffer>>): Promise<ReadableStream<Uint8Array<ArrayBuffer>> | undefined> {
+  const reader = body.getReader();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let bytes = 0;
+  let recognized = false;
+  while (bytes < 16384) {
+    const chunk = await reader.read().catch(() => undefined);
+    if (chunk === undefined || chunk.done) {
+      break;
+    }
+    chunks.push(chunk.value);
+    bytes += chunk.value.byteLength;
+    const prefix = new TextDecoder().decode(Buffer.concat(chunks)).slice(0, 16384);
+    const result = checkSsePrefix(prefix);
+    if (result !== undefined) {
+      recognized = result;
+      break;
+    }
+  }
+  if (!recognized) {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+    return;
+  }
+  // Some real plan responses omit Content-Type. Recognize the framing and replay every byte.
+  return new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller): void {
+      for (const chunk of chunks) {
+        controller.enqueue(chunk);
+      }
+    },
+    async pull(controller): Promise<void> {
+      const chunk = await reader.read().catch(() => undefined);
+      if (chunk === undefined) {
+        controller.error(new Error("Upstream stream interrupted"));
+        reader.releaseLock();
+        return;
+      }
+      if (chunk.done) {
+        controller.close();
+        reader.releaseLock();
+        return;
+      }
+      controller.enqueue(chunk.value);
+    },
+    async cancel(): Promise<void> {
+      try {
+        await reader.cancel();
+      } finally {
+        reader.releaseLock();
+      }
+    },
+  });
+}
+
 async function forwardRequest(req: Request, options: {
   upstreamOrigin: string;
   provider: Provider;
   route: ProviderRoute;
-  requestTimeoutMs: number;
   maxBodyBytes: number;
+  shutdown: AbortSignal;
+  signal: AbortSignal;
+  expire: () => void;
 }): Promise<Response> {
+  const signal = options.signal;
+  if (signal.aborted) {
+    return createCancellationError(req, options.shutdown);
+  }
   const incoming = new URL(req.url);
   const invalid = options.provider.validateRequest(req);
   if (invalid !== undefined) {
-    return createError(invalid.status, invalid.message);
+    return createError(invalid);
   }
-  if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
-    return createError(415, "Expected application/json");
-  }
-
-  const body = await readBody(req, options.maxBodyBytes);
-  if (body instanceof Response) {
-    return body;
-  }
-  const sanitized = await sanitizeBody({
-    body,
-    checkBody: options.route.checkBody,
-    encoding: req.headers.get("content-encoding") ?? undefined,
-    maxBodyBytes: options.maxBodyBytes,
-  });
-  if ("status" in sanitized) {
-    return createError(sanitized.status, sanitized.message);
+  let bytes: Buffer<ArrayBuffer> | undefined;
+  if (options.route.method === "POST") {
+    if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+      return createError({ status: 415, message: "Expected application/json", code: "unsupported_content" });
+    }
+    const body = await readBody({ req, maxBodyBytes: options.maxBodyBytes, signal, shutdown: options.shutdown });
+    if (body instanceof Response) {
+      return body;
+    }
+    const sanitized = await sanitizeBody({
+      body, checkBody: options.route.checkBody,
+      encoding: req.headers.get("content-encoding") ?? undefined, maxBodyBytes: options.maxBodyBytes,
+    });
+    options.expire();
+    if (signal.aborted) {
+      return createCancellationError(req, options.shutdown);
+    }
+    if ("status" in sanitized) {
+      const code = sanitized.status === 413 ? "body_too_large" : sanitized.status === 415 ? "unsupported_content" : "unsupported_request";
+      return createError({ ...sanitized, code });
+    }
+    bytes = sanitized.body;
+  } else if (req.body !== null || req.headers.has("transfer-encoding") || Number(req.headers.get("content-length")) > 0) {
+    return createError({ status: 400, message: "GET request body is not supported", code: "unsupported_request" });
   }
 
   // Only a validated route and the single supported query flag reach a fixed origin.
   const upstream = new URL(options.upstreamOrigin);
   upstream.pathname = options.route.upstreamPath;
   upstream.search = incoming.search;
-  const deadline = AbortSignal.timeout(options.requestTimeoutMs);
+  options.expire();
+  if (signal.aborted) {
+    return createCancellationError(req, options.shutdown);
+  }
   const cancellation = new AbortController();
-  const signal = AbortSignal.any([req.signal, deadline, cancellation.signal]);
+  const headers = await options.provider.prepareRequest(req, signal);
+  options.expire();
+  if (signal.aborted) {
+    return createCancellationError(req, options.shutdown);
+  }
+  if (!(headers instanceof Headers)) {
+    return createError(headers);
+  }
   const response = await fetch(upstream, {
-    method: "POST",
-    headers: options.provider.buildHeaders(req),
-    body: sanitized.body,
+    method: options.route.method,
+    headers,
+    body: bytes,
     redirect: "manual",
-    signal,
+    signal: AbortSignal.any([signal, cancellation.signal]),
   }).catch(() => undefined);
 
   if (response === undefined) {
-    if (req.signal.aborted) {
-      return createError(499, "Client disconnected");
+    if (signal.aborted) {
+      return createCancellationError(req, options.shutdown);
     }
-    return createError(deadline.aborted ? 504 : 502, "Upstream request failed");
+    return createError({ status: 502, message: "Upstream request failed", code: "upstream_error" });
   }
   if (response.status >= 300 && response.status < 400) {
     await response.body?.cancel();
-    return createError(502, "Upstream redirects are not allowed");
+    return createError({ status: 502, message: "Upstream redirects are not allowed", code: "upstream_error" });
+  }
+  let responseBody = response.body;
+  const responseHeaders = options.provider.buildResponseHeaders(response);
+  if (response.ok && options.route.responseType !== undefined) {
+    const expected = options.route.responseType === "sse" ? "text/event-stream" : "application/json";
+    let contentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+    if (contentType === undefined && options.route.responseType === "sse" && responseBody !== null) {
+      responseBody = await recognizeSse(responseBody) ?? null;
+      if (responseBody !== null) {
+        contentType = expected;
+        responseHeaders.set("content-type", expected);
+      }
+    }
+    if (signal.aborted) {
+      await responseBody?.cancel().catch(() => undefined);
+      return createCancellationError(req, options.shutdown);
+    }
+    if (contentType !== expected || responseBody === null) {
+      await responseBody?.cancel();
+      return createError({ status: 502, message: "Unsupported upstream response format", code: "upstream_error" });
+    }
   }
 
-  return new Response(response.body === null ? null : streamResponse(response.body, cancellation), {
+  return new Response(responseBody === null ? null : streamResponse(responseBody, cancellation), {
     status: response.status,
-    headers: options.provider.buildResponseHeaders(response),
+    headers: responseHeaders,
   });
 }
 
-export function startProxy(options: ProxyOptions): Server<WsData> {
+export function startProxy(options: ProxyOptions): ProxyServer {
   const hostname = options.hostname ?? "127.0.0.1";
   const port = options.port ?? 8443;
-  const providers = [claudeProvider];
+  const directory = getChatGptAuthDirectory(options.chatGptAuthDirectory);
+  if (!isAbsolute(directory)) {
+    throw new ProxyConfigurationError("AINEP_AUTH_DIR must be an absolute path");
+  }
+  const providers = [claudeProvider, createChatGptProvider({
+    getAccessToken: options.chatGptAccessToken ?? ((signal) => getChatGptAccessToken({ directory, signal })),
+  })];
   const maxBodyBytes = options.maxBodyBytes ?? 16 * 1024 * 1024;
   const requestTimeoutMs = options.requestTimeoutMs ?? 10 * 60 * 1000;
+  const maxInFlight = options.maxInFlight ?? 16;
+  if (!Number.isSafeInteger(maxInFlight) || maxInFlight < 1) {
+    throw new ProxyConfigurationError("GATEWAY_MAX_IN_FLIGHT must be a positive safe integer");
+  }
+  if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 2147483647) {
+    throw new ProxyConfigurationError("GATEWAY_REQUEST_TIMEOUT_MS must be an integer between 1 and 2147483647");
+  }
+  const shutdownGraceMs = options.shutdownGraceMs ?? 25000;
+  if (!checkGracePeriod(shutdownGraceMs)) {
+    throw new ProxyConfigurationError("SHUTDOWN_GRACE_MS must be an integer between 0 and 600000");
+  }
+  const lifecycle = createLifecycle(shutdownGraceMs);
 
   if (!checkToken(options.gatewayToken)) {
     throw new ProxyConfigurationError("GATEWAY_TOKEN must contain at least 32 printable ASCII characters without spaces");
@@ -192,8 +459,8 @@ export function startProxy(options: ProxyOptions): Server<WsData> {
   if (!checkLoopback(hostname) && (!options.tls?.cert || !options.tls?.key)) {
     throw new ProxyConfigurationError("Non-loopback listeners require a TLS certificate and key");
   }
-  if (!Number.isInteger(port) || port < 0 || port > 65535 || !Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1 || !Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1) {
-    throw new ProxyConfigurationError("Invalid port, body limit or request timeout");
+  if (!Number.isInteger(port) || port < 0 || port > 65535 || !Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1) {
+    throw new ProxyConfigurationError("Invalid port or body limit");
   }
 
   const gatewayHash = createHash("sha256").update(options.gatewayToken).digest();
@@ -205,11 +472,22 @@ export function startProxy(options: ProxyOptions): Server<WsData> {
     }
   }
   h11.use(({ req }) => {
-    if (!authenticate(req, gatewayHash)) {
-      return createError(401, "Unauthorized");
+    const probe = createProbe(req, lifecycle.draining);
+    if (probe !== undefined) {
+      return probe;
     }
-    if (req.method !== "POST" || !routes.has(new URL(req.url).pathname)) {
-      return createError(404, "Route not supported");
+    const match = routes.get(new URL(req.url).pathname);
+    const authorized = match === undefined
+      ? authenticate({ req, expectedHash: gatewayHash, scheme: "x-gateway-token" }) || authenticate({ req, expectedHash: gatewayHash, scheme: "bearer" })
+      : authenticate({ req, expectedHash: gatewayHash, scheme: match.provider.gatewayAuth });
+    if (!authorized) {
+      return createError({ status: 401, message: "Unauthorized", code: "gateway_unauthorized" });
+    }
+    if (lifecycle.draining) {
+      return createError({ status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" });
+    }
+    if (match === undefined || req.method !== match.route.method) {
+      return createError({ status: 404, message: "Route not supported" });
     }
   });
   for (const provider of providers) {
@@ -222,23 +500,44 @@ export function startProxy(options: ProxyOptions): Server<WsData> {
     }
     for (const route of provider.routes) {
       routes.set(route.path, { provider, route });
-      h11.post(route.path, ({ req }) => forwardRequest(req, {
-        upstreamOrigin: upstream.origin, provider, route, requestTimeoutMs, maxBodyBytes,
-      }));
+      const register = route.method === "GET" ? h11.get.bind(h11) : h11.post.bind(h11);
+      register(route.path, ({ req }) => handleRequest(req, {
+        upstreamOrigin: upstream.origin, provider, route, requestTimeoutMs, maxBodyBytes, maxInFlight,
+        shutdown: lifecycle.signal,
+      }, lifecycle));
     }
   }
-  h11.onNotFound = () => createError(404, "Route not supported");
-  h11.onError = () => createError(500, "Request could not be processed");
+  h11.onNotFound = () => createError({ status: 404, message: "Route not supported" });
+  h11.onError = () => createError({ status: 500, message: "Request could not be processed" });
   h11.ee.on("response", ({ req, res, ms }) => {
+    if (options.closeConnections) {
+      res.headers.set("connection", "close");
+    }
+    if (createProbe(req, false) !== undefined) {
+      return;
+    }
     const match = routes.get(new URL(req.url).pathname);
     options.log?.({ provider: match?.provider.id ?? "rejected", route: match?.route.name ?? "rejected", status: res.status, durationMs: Math.round(ms) });
   });
 
-  return Bun.serve({
+  const server = Bun.serve({
     development: false,
-    hostname, port, tls: options.tls,
+    hostname: options.hostname ?? "127.0.0.1", port: options.port ?? 8443, tls: options.tls,
     maxRequestBodySize: maxBodyBytes,
     idleTimeout: 60,
     ...createServer({ h11 }),
+  });
+  let stopping: Promise<void> | undefined;
+  function drain(): Promise<void> {
+    return lifecycle.shutdown(async (): Promise<void> => {});
+  }
+  return Object.assign(server, {
+    drain,
+    shutdown(): Promise<void> {
+      if (stopping === undefined) {
+        stopping = drain().then(async () => { await server.stop(lifecycle.signal.aborted); });
+      }
+      return stopping;
+    },
   });
 }

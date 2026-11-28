@@ -2,6 +2,7 @@
   "name": "ainep",
   "type": "module",
   "scripts": {
+    "deploy": "bun src/deploy/client.ts",
     "start": "bun src/proxy/main.ts",
     "audit": "bun src/audit/main.ts",
     "test": "bun test",
@@ -17,6 +18,7 @@
   },
   "devDependencies": {
     "@types/bun": "1.3.0",
+    "ramm": "0.0.70",
     "typescript": "5.9.3"
   },
   "version": "0.3.0",

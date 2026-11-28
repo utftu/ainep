@@ -20,11 +20,17 @@
 
 - `src/proxy/proxy.ts` — HTTP-модуль, экспорт startProxy и его типы.
 - `src/proxy/main.ts` — запуск API или `ainep connect` с переменными окружения.
+- `src/gateway/` — общий TLS/TCP-вход API и CONNECT на одном порту; первый метод выбирает приватный loopback-обработчик, тело не преобразуется. Default CLI запускает его; отдельный connect остаётся совместимым режимом.
+- `src/deploy/` — owner-only деплой OCI на ceph через ramm 0.0.70: проверка архива и checksum, SSH, import k3s и единственный Deployment Recreate. Инфраструктура в соседнем ramm; настоящий прогон запускает владелец, не агент.
+- `src/lifecycle/` — health как в h11-x (/ping, /ready, GET/HEAD) и draining API/CONNECT; SIGTERM/SIGINT, SHUTDOWN_GRACE_MS, ожидание cleanup перед выходом.
 - `src/connect/connect.ts` — отдельный авторизованный HTTP(S) CONNECT listener; фиксированный список хостов авторизации.
 - `src/run/run.ts` — launcher `ainep run claude [args...]`; настройки API/CONNECT только в окружении дочернего процесса, наследование терминала и передача сигналов.
+- `src/chatgpt-auth/` — отдельный согласованный модуль OAuth ChatGPT: вход/выход/status, защищённые файлы, refresh и локальные тесты. HTTP-провайдер подключён к этому модулю.
 - `src/proxy/proxy.test.ts` — интеграционные проверки с локальным upstream.
+- `src/proxy/limits.test.ts` — общий лимит активных API-запросов и deadline от загрузки тела до окончания ответа, освобождение слотов при ошибках/отмене; только искусственные credentials.
 - `src/privacy/privacy.ts` — ограниченная распаковка, проверка UTF-8/JSON и сохранение исходных байтов.
-- `src/providers/provider.ts` — общий контракт провайдера.
+- `src/providers/provider.ts` — общий контракт провайдера: method, gatewayAuth, async prepareRequest, responseType.
+- `src/providers/chatgpt/` — маршруты OpenAI, серверный OAuth, закрытые desy-схемы и локальные HTTP/SSE тесты.
 - `src/providers/claude/claude.ts` — маршруты, upstream, OAuth, query/version и заголовки Claude.
 - `src/providers/claude/schema.ts` — закрытые desy-схемы Claude.
 - `src/privacy/privacy.test.ts` — проверки очистки, точности значений и ошибок декодирования.
@@ -33,6 +39,9 @@
 - `docs/client-audit.md` и `docs/client-audit.json` — выводы и обезличенные результаты фактического запуска.
 - `docs/audit.md` — исходный аудит cc-gateway и Claude Code 2.1.281.
 - `docs/decisions.md` — действующие решения и ожидающие согласования вопросы.
+- `Dockerfile` и `.dockerignore` — multi-stage OCI-образ для k3s; экспорт через buildx type=oci в dist, параметры runtime и volume — `docs/docker.md`. Compose/Helm/манифесты кластера не входят в этот модуль.
+
+Docker build/test/dependencies работают на BUILDPLATFORM, runtime — на целевой платформе. Это допустимо для текущих pure-JS desy/h11/utftu, без native addons. Linux amd64 Bun под Rosetta на текущем Mac искажает дробные числа; для числовых проверок использовать native builder, не ослаблять тесты под эмуляцию. Источник/ограничения — docs/docker.md.
 
 ## Инварианты
 
@@ -40,7 +49,7 @@
 
 В h11 1.0.21 createSizeLimitModule использует copyReq, который теряет Request.signal. Прокси ограничивает тело самостоятельно, сохраняя исходный Request. Не заменять эту реализацию без теста отключения клиента.
 
-Privacy сохраняет metadata и всё принятое тело побайтно после декодирования. sanitizeBody принимает checkBody от провайдера. Неизвестные протокольные поля/типы отклоняются. JSON разбирается штатным JSON.parse, отдельного запрета дубликатов и лимита глубины нет. Tool input, JSON Schema, тексты и непрозрачный metadata.user_id остаются пользовательскими данными; их ключи/содержимое не являются перечнем протокольных полей. Новые API-блоки требуют расширения schemas конкретного провайдера и тестов. Proxy требует x-gateway-token отдельно от клиентского Authorization: Bearer; x-api-key отклоняется. Серверный OAuth удалён из конфигурации; клиентский токен не сохраняется и не кэшируется. Полной анонимизации или совместимости всех функций это не означает.
+Privacy сохраняет metadata и всё принятое тело побайтно после декодирования. sanitizeBody принимает checkBody от провайдера. Неизвестные протокольные поля/типы отклоняются. JSON разбирается штатным JSON.parse, отдельного запрета дубликатов и лимита глубины нет. Tool input, JSON Schema, тексты и непрозрачный metadata.user_id остаются пользовательскими данными; их ключи/содержимое не являются перечнем протокольных полей. Новые API-блоки требуют расширения schemas конкретного провайдера и тестов. Claude требует x-gateway-token отдельно от клиентского Authorization: Bearer; ChatGPT принимает только Authorization: Bearer с ключом шлюза. x-api-key отклоняется. Для Claude серверный OAuth удалён из конфигурации; клиентский токен не сохраняется и не кэшируется. ChatGPT использует защищённое серверное хранилище OAuth и обновляет токен перед обращением к фиксированному OpenAI upstream. Полной анонимизации или совместимости всех функций это не означает.
 
 Audit запускается с искусственными API/OAuth credentials и allowlist окружения, отдельными CLAUDE_CONFIG_DIR/CLAUDE_CODE_TMPDIR/TMPDIR. Не подменять HOME, не наследовать secrets, не ослаблять network deny при сбое клиента. Sandbox preflight должен пройти до запуска Claude. В отчёте сохраняются имена полей, типы/длины, имена заголовков; значения credentials, идентификаторов и содержимое диалогов не сохраняются. Изоляция macOS не равнозначна VM: разрешён системный доступ, пользовательские каталоги и известные Keychain Mach-сервисы запрещены.
 
@@ -53,6 +62,10 @@ Npm-пакет 0.3.0: bin → dist/ainep.js, files → только dist/ainep.j
 
 Маршруты Claude только /claude/v1/messages и /claude/v1/messages/count_tokens. Старые /v1/... отклоняются. Для локальных тестов startProxy принимает upstreamOrigins: { claude: origin }; клиент назначение менять не может. Журнал содержит provider/route/status/durationMs.
 
+API: GATEWAY_MAX_IN_FLIGHT default 16, общий лимит по провайдерам одного процесса, без очереди. Переполнение — 429 gateway_busy + Retry-After: 1 до чтения тела/OAuth. Слот удерживается до EOF/отмены и cleanup, пробы не учитываются. GATEWAY_REQUEST_TIMEOUT_MS default 600000 (1..2147483647) включает чтение тела, OAuth и весь ответ; перед заголовками 504 upstream_timeout, после — обрыв потока. Таймеры очищаются при завершении. CONNECT сохраняет свой лимит сокетов.
+
 CONNECT: команда ainep connect, default 127.0.0.1:8444; для внешнего listener TLS обязателен. Proxy Basic login ainep, пароль GATEWAY_TOKEN. Разрешены только platform.claude.com:443, claude.ai:443, claude.com:443; api.anthropic.com запрещён. Не логировать Proxy-Authorization. openConnection — программная подстановка для локальных тестов. Сборка и тесты выполняются без создания tgz, если пользователь не попросил релиз/архив. Проверка docs/connect-audit.json наблюдает CONNECT попытки refresh, а не успешную ротацию токена.
 
 Launcher: обязательны GATEWAY_URL и CONNECT_PROXY_URL (origin без пути и credentials, HTTPS вне loopback), GATEWAY_TOKEN. Сам добавляет /claude и proxy credentials. Заменяет обе формы proxy env/NO_PROXY и ANTHROPIC_CUSTOM_HEADERS только у дочернего процесса. Остальное окружение и OAuth клиента наследуются. Без shell/alias/hijack, изменения Keychain и firewall. Тесты используют искусственный claude во временном PATH; не запускать реальный аккаунт для тестов.
+
+ChatGPT auth: `ainep login chatgpt`, `logout chatgpt`, `status chatgpt`; `AINEP_AUTH_DIR` — абсолютная приватная папка, default `~/apps/ainep`. Не требует GATEWAY_TOKEN. `host.json` и `credentials.json` раздельны, 0600, папка 0700. Один аккаунт на папку; при переносе на VPS копируют только credentials.json, сохраняя host.json VPS. Все операции под session.lock; busy отклоняется, аварийный lock автоматически не удаляется. Только официальный OSS OAuth, фиксированные auth endpoints и проверка RS256 ID token. Никаких реальных токенов в тестах, вывода authorization URL с id_token_hint или чтения чужого credentials-хранилища. Refresh вызывается `getChatGptAccessToken`, daemon отсутствует. Провайдер `/chatgpt` согласован и реализован 2026-11-22: GET /chatgpt/v1/models и POST /chatgpt/v1/responses, Responses API с stream=true/store=false, закрытые мультимодальные/tool/reasoning схемы. prepareRequest асинхронный; общий сигнал отменяет OAuth и inference. Ошибки auth имеют стабильный code; неизвестные поля и неподдерживаемые plan-функции отклоняются до OAuth. Инструменты выполняет клиент.

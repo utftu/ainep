@@ -29,7 +29,7 @@ export function createClientEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     throw new RunConfigurationError("TLS certificate verification must stay enabled.");
   }
   const gateway = parseOrigin(env.GATEWAY_URL, "GATEWAY_URL");
-  const proxy = parseOrigin(env.CONNECT_PROXY_URL, "CONNECT_PROXY_URL");
+  const proxy = parseOrigin(env.CONNECT_PROXY_URL ?? env.GATEWAY_URL, "CONNECT_PROXY_URL");
   proxy.username = "ainep";
   proxy.password = encodeURIComponent(token);
   const client = { ...env };

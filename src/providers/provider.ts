@@ -1,20 +1,24 @@
 export type ProviderError = {
   status: number;
   message: string;
+  code?: string;
 };
 
-export type ProviderRoute = {
+type Route = {
   name: string;
   path: string;
   upstreamPath: string;
-  checkBody: (value: unknown) => boolean;
+  responseType?: "json" | "sse";
 };
+
+export type ProviderRoute = Route & ({ method: "POST"; checkBody: (value: unknown) => boolean } | { method: "GET" });
 
 export type Provider = {
   id: string;
   origin: string;
+  gatewayAuth: "x-gateway-token" | "bearer";
   routes: ProviderRoute[];
   validateRequest: (req: Request) => ProviderError | undefined;
-  buildHeaders: (req: Request) => Headers;
+  prepareRequest: (req: Request, signal: AbortSignal) => Promise<Headers | ProviderError>;
   buildResponseHeaders: (response: Response) => Headers;
 };

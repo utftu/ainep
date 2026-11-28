@@ -1,0 +1,28 @@
+{
+  "date": "2026-11-22",
+  "mode": "manual-live",
+  "automaticTestsUseArtificialCredentials": true,
+  "oauth": {
+    "completed": true,
+    "planUsageEnabled": true
+  },
+  "catalog": {
+    "gatewayStatus": 200,
+    "visibleModelFound": true
+  },
+  "inference": {
+    "gatewayStatus": 200,
+    "responseCompleted": true,
+    "responseFailed": false
+  },
+  "observations": {
+    "upstreamSseWithoutContentType": true,
+    "gatewayRecognizesSsePrefix": true
+  },
+  "limitations": [
+    "One short inference request completed through the gateway after compatibility fixes.",
+    "Live token refresh, all models, images, files and tool cycles were not exercised against the real account.",
+    "VPS deployment has not been performed.",
+    "No credentials, account identifiers, model identifiers or conversation contents are included."
+  ]
+}
