@@ -1,0 +1,300 @@
+{
+  "version": 1,
+  "date": "2026-11-29",
+  "status": "research_only",
+  "scope": "Google consumer subscription through Antigravity HTTP; not Gemini API key billing",
+  "checks": {
+    "officialInstallerExecuted": false,
+    "officialBinaryExecuted": false,
+    "thirdPartyCodeExecuted": false,
+    "realCredentialsRead": false,
+    "keychainRead": false,
+    "oauthLoginPerformed": false,
+    "refreshPerformed": false,
+    "authenticatedDiscoveryPerformed": false,
+    "inferencePerformed": false,
+    "remoteDeploymentPerformed": false
+  },
+  "officialCli": {
+    "installerUrl": "https://antigravity.google/cli/install.sh",
+    "installerSha256": "62966c07365423bd4dc209355060744058fb30d60f5323e2d360e39de64e5042",
+    "manifestUrl": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
+    "version": "1.5.19",
+    "archiveUrl": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.19-4821414830800896/linux-x64/cli_linux_x64.tar.gz",
+    "archiveBytes": 103658205,
+    "archiveSha512": "8160da6ceef2b7b62bb4a630b54b3fb4ee5283377509230736880c4ba4815e848a25cf346954a98134b647eb2f5d34e0364e77fbf74367ffd7dc29c525ddd82d",
+    "archiveSha512Verified": true,
+    "binaryBytes": 281375456,
+    "binarySha256": "1030610322de110757a2e4b811187ba06ff14a81a8f1cb10ac66935690250cbe",
+    "inspection": "static byte-string search only; presence does not establish active flow or required fields",
+    "strings": {
+      "daily-cloudcode-pa.googleapis.com": true,
+      "cloudcode-pa.googleapis.com": true,
+      "oauth2.googleapis.com/token": true,
+      "accounts.google.com/o/oauth2/v2/auth": true,
+      "cloud-platform": true,
+      "userinfo.email": true,
+      "userinfo.profile": true,
+      "/auth/aicode": true,
+      "/auth/cclog": true,
+      "/auth/experimentsandconfigs": true,
+      "loadCodeAssist": true,
+      "fetchAvailableModels": true,
+      "streamGenerateContent": true,
+      "generateContent": true,
+      "code_challenge_method": true,
+      "code_verifier": true,
+      "oauth-callback": true,
+      "/oauth2callback": false,
+      "requestType": true,
+      "GOOGLE_ONE_AI": true,
+      "thoughtSignature": true
+    },
+    "oauthClientIdsFound": 3,
+    "adapterClientIdPresent": true
+  },
+  "sources": [
+    {
+      "repository": "https://github.com/router-for-me/CLIProxyAPI",
+      "revision": "dbe641f286a489ecb39e3c041c554371e6add864",
+      "revisionDate": "2026-11-27T14:50:07Z",
+      "files": [
+        {
+          "path": "internal/auth/antigravity/constants.go",
+          "url": "https://github.com/router-for-me/CLIProxyAPI/blob/dbe641f286a489ecb39e3c041c554371e6add864/internal/auth/antigravity/constants.go",
+          "bytes": 1200,
+          "sha256": "767253de4c2057966198d99753522931da2f0d542964c432db0d8bb11b1343ee",
+          "gitBlobSha1": "a94c42b4ea7ccecda5d884552c412ee1de9bac49",
+          "matchesTree": true
+        },
+        {
+          "path": "internal/auth/antigravity/auth.go",
+          "url": "https://github.com/router-for-me/CLIProxyAPI/blob/dbe641f286a489ecb39e3c041c554371e6add864/internal/auth/antigravity/auth.go",
+          "bytes": 18511,
+          "sha256": "07b413bf0cae3d252c7158410aabb40a4eadc6437f4ec94fcc5be56a1673e400",
+          "gitBlobSha1": "0dd4a59938a30600ecf2da39e6b850f436681ce7",
+          "matchesTree": true
+        },
+        {
+          "path": "internal/runtime/executor/antigravity_executor.go",
+          "url": "https://github.com/router-for-me/CLIProxyAPI/blob/dbe641f286a489ecb39e3c041c554371e6add864/internal/runtime/executor/antigravity_executor.go",
+          "bytes": 44890,
+          "sha256": "1c0804e1730c0a65c1cbfecf5b689bdf7f0a74255f4e76d02c76cedcd867f5eb",
+          "gitBlobSha1": "6762ea6f4935f7787d50ada2a7009f91a82f3c2a",
+          "matchesTree": true
+        },
+        {
+          "path": "internal/runtime/executor/antigravity_executor_auth.go",
+          "url": "https://github.com/router-for-me/CLIProxyAPI/blob/dbe641f286a489ecb39e3c041c554371e6add864/internal/runtime/executor/antigravity_executor_auth.go",
+          "bytes": 29525,
+          "sha256": "4f7f8e913abdcf9256581422addd7914e5d3e9f0ae492058932f9027a148c68a",
+          "gitBlobSha1": "429248bc19c5b548a517e4894e4cf27262c3a587",
+          "matchesTree": true
+        },
+        {
+          "path": "internal/runtime/executor/antigravity_executor_request.go",
+          "url": "https://github.com/router-for-me/CLIProxyAPI/blob/dbe641f286a489ecb39e3c041c554371e6add864/internal/runtime/executor/antigravity_executor_request.go",
+          "bytes": 46141,
+          "sha256": "2f6333b4c2b5df9003e0337126bd690bcc97644e7e40074860ae5782a0a244ba",
+          "gitBlobSha1": "b42ab5d266547d3678ada40048293312bed952eb",
+          "matchesTree": true
+        },
+        {
+          "path": "internal/runtime/executor/antigravity_executor_stream.go",
+          "url": "https://github.com/router-for-me/CLIProxyAPI/blob/dbe641f286a489ecb39e3c041c554371e6add864/internal/runtime/executor/antigravity_executor_stream.go",
+          "bytes": 21794,
+          "sha256": "c1a20af634719bc64a3275c218ce4ace11f7d14f9baf23bd43ffc8c6d021947b",
+          "gitBlobSha1": "73be70df2eb644c0599e7beb204201fb4f8f2242",
+          "matchesTree": true
+        },
+        {
+          "path": "internal/runtime/executor/antigravity_executor_execute.go",
+          "url": "https://github.com/router-for-me/CLIProxyAPI/blob/dbe641f286a489ecb39e3c041c554371e6add864/internal/runtime/executor/antigravity_executor_execute.go",
+          "bytes": 30842,
+          "sha256": "b566cfd2962cef8e3d94d4584d1f852413b83979c8fa1a3876863748ba91d2a4",
+          "gitBlobSha1": "5df7abbbdbbe36a6e509de98a434eb18ec8c964d",
+          "matchesTree": true
+        },
+        {
+          "path": "internal/runtime/executor/antigravity_executor_credits.go",
+          "url": "https://github.com/router-for-me/CLIProxyAPI/blob/dbe641f286a489ecb39e3c041c554371e6add864/internal/runtime/executor/antigravity_executor_credits.go",
+          "bytes": 58830,
+          "sha256": "216fc3c900b047d8b4aa715cc55dc1776fddd8e469d195f08b615c350a1b7285",
+          "gitBlobSha1": "85842faac48ecf99c54146ca8b74dc84efcde3de",
+          "matchesTree": true
+        },
+        {
+          "path": "internal/runtime/executor/helps/antigravity_agent_envelope.go",
+          "url": "https://github.com/router-for-me/CLIProxyAPI/blob/dbe641f286a489ecb39e3c041c554371e6add864/internal/runtime/executor/helps/antigravity_agent_envelope.go",
+          "bytes": 5624,
+          "sha256": "3a1ed7289002d3129c38a98005299e010211c8f3db7991a00215284de29222e7",
+          "gitBlobSha1": "7185ae5f640f178c5d6ca37b231eb901ee718561",
+          "matchesTree": true
+        },
+        {
+          "path": "internal/runtime/executor/helps/antigravity_payload_order.go",
+          "url": "https://github.com/router-for-me/CLIProxyAPI/blob/dbe641f286a489ecb39e3c041c554371e6add864/internal/runtime/executor/helps/antigravity_payload_order.go",
+          "bytes": 11640,
+          "sha256": "2116afc278d94d5ecb7b8b3dbd3dc302badee04fea97e1c682013183f2f09431",
+          "gitBlobSha1": "fec60f5371c0b0c102e048e8185355d8c282183d",
+          "matchesTree": true
+        }
+      ]
+    },
+    {
+      "repository": "https://github.com/NoeFabris/opencode-antigravity-auth",
+      "revision": "821f824440b2b7c9ffe96bbdfad9d5cdead2f1de",
+      "revisionDate": "2026-11-12T14:35:30Z",
+      "files": [
+        {
+          "path": "src/constants.ts",
+          "url": "https://github.com/NoeFabris/opencode-antigravity-auth/blob/821f824440b2b7c9ffe96bbdfad9d5cdead2f1de/src/constants.ts",
+          "bytes": 11231,
+          "sha256": "45672aacd293ff3b06be701865bc724a2bc7a619276ed2b04c13c9cfe4b32a2f",
+          "gitBlobSha1": "e9ab496866b503ceb0cf8294400b2434aa96a577",
+          "matchesTree": true
+        },
+        {
+          "path": "src/antigravity/oauth.ts",
+          "url": "https://github.com/NoeFabris/opencode-antigravity-auth/blob/821f824440b2b7c9ffe96bbdfad9d5cdead2f1de/src/antigravity/oauth.ts",
+          "bytes": 7561,
+          "sha256": "0ab6ab3da8c3f8f5973d0f18226e1aec13c53dd1cda5581e749460eb97693398",
+          "gitBlobSha1": "a9aa869ce77540bea25711bc40ec1308d5dcdb72",
+          "matchesTree": true
+        },
+        {
+          "path": "src/plugin/auth.ts",
+          "url": "https://github.com/NoeFabris/opencode-antigravity-auth/blob/821f824440b2b7c9ffe96bbdfad9d5cdead2f1de/src/plugin/auth.ts",
+          "bytes": 1855,
+          "sha256": "cccecc025c479f9bdd644f11edce8f8b7c5d900dbd3ef5cbc2f47d4f710c2b2d",
+          "gitBlobSha1": "bc0343be7b0e76d0f7cf172acf517a3ed5955c2c",
+          "matchesTree": true
+        },
+        {
+          "path": "src/plugin/project.ts",
+          "url": "https://github.com/NoeFabris/opencode-antigravity-auth/blob/821f824440b2b7c9ffe96bbdfad9d5cdead2f1de/src/plugin/project.ts",
+          "bytes": 9603,
+          "sha256": "0a77a20433cd6454f6e04c564b798b9fc8fea25e0634de77499f5da838034ab9",
+          "gitBlobSha1": "a0bcaa059616d269e23b227f54567b89b6d9ec2c",
+          "matchesTree": true
+        },
+        {
+          "path": "src/plugin/request.ts",
+          "url": "https://github.com/NoeFabris/opencode-antigravity-auth/blob/821f824440b2b7c9ffe96bbdfad9d5cdead2f1de/src/plugin/request.ts",
+          "bytes": 73016,
+          "sha256": "5265360a692d0cff1b9c98271aa79e382d8df0277e75419f33d22fe696c4a7e5",
+          "gitBlobSha1": "c4f0d59e570d524be30ee56517830598d3d33307",
+          "matchesTree": true
+        },
+        {
+          "path": "src/plugin/request-helpers.ts",
+          "url": "https://github.com/NoeFabris/opencode-antigravity-auth/blob/821f824440b2b7c9ffe96bbdfad9d5cdead2f1de/src/plugin/request-helpers.ts",
+          "bytes": 91915,
+          "sha256": "0633d610163fd720604ce99544700b2f38de22b0ef35d8ef24a4a4c5d57a109f",
+          "gitBlobSha1": "69a8a7ee77cfef497250fedb47b6fc9df060f0b3",
+          "matchesTree": true
+        },
+        {
+          "path": "src/plugin/quota.ts",
+          "url": "https://github.com/NoeFabris/opencode-antigravity-auth/blob/821f824440b2b7c9ffe96bbdfad9d5cdead2f1de/src/plugin/quota.ts",
+          "bytes": 14624,
+          "sha256": "21826916c4b923ecca65130a79240896d128102d2dcfda9dcb7bdc66efb52d94",
+          "gitBlobSha1": "55d83c947143288baeb7c1786f435bc1b3548c3b",
+          "matchesTree": true
+        },
+        {
+          "path": "src/plugin/transform/gemini.ts",
+          "url": "https://github.com/NoeFabris/opencode-antigravity-auth/blob/821f824440b2b7c9ffe96bbdfad9d5cdead2f1de/src/plugin/transform/gemini.ts",
+          "bytes": 18721,
+          "sha256": "df89677654b3749ca8c7e0139e2fc79e9226e6c480cd3a9b206382ff9ae5db18",
+          "gitBlobSha1": "f98243ba498aad5c7e5be328e6d3c0a6e5a27abb",
+          "matchesTree": true
+        },
+        {
+          "path": "src/plugin/core/streaming/transformer.ts",
+          "url": "https://github.com/NoeFabris/opencode-antigravity-auth/blob/821f824440b2b7c9ffe96bbdfad9d5cdead2f1de/src/plugin/core/streaming/transformer.ts",
+          "bytes": 11029,
+          "sha256": "f200ada208abacb6bb252c103da9fe4ccd4ca20e9bfa60a22d09793a593b4de8",
+          "gitBlobSha1": "389eb14ee47fcbd770aadf44730ceb62efd70afa",
+          "matchesTree": true
+        },
+        {
+          "path": "docs/ANTIGRAVITY_API_SPEC.md",
+          "url": "https://github.com/NoeFabris/opencode-antigravity-auth/blob/821f824440b2b7c9ffe96bbdfad9d5cdead2f1de/docs/ANTIGRAVITY_API_SPEC.md",
+          "bytes": 17246,
+          "sha256": "076bd90417d6d804abdee4ad10d21ddb675c7cdb48462ce85f73a77b1df04da9",
+          "gitBlobSha1": "50f19f770163ca647349212ce9986b05c326d71e",
+          "matchesTree": true
+        }
+      ]
+    },
+    {
+      "repository": "https://github.com/lbjlaq/Antigravity-Manager",
+      "revision": "148838519e12b2f27aec227a4e789e9bacde2f49",
+      "revisionDate": "2026-11-26T15:48:05Z",
+      "files": [
+        {
+          "path": "src-tauri/src/modules/oauth.rs",
+          "url": "https://github.com/lbjlaq/Antigravity-Manager/blob/148838519e12b2f27aec227a4e789e9bacde2f49/src-tauri/src/modules/oauth.rs",
+          "bytes": 33118,
+          "sha256": "0b1b055b5867f14f40dd0e962102425e1ba7f7cbf12b5d67a2dcf4f42c30d8ed",
+          "gitBlobSha1": "560ebfe7bdf7a12059ea526d2494cc7ea0ead6ba",
+          "matchesTree": true
+        },
+        {
+          "path": "src-tauri/src/modules/oauth_server.rs",
+          "url": "https://github.com/lbjlaq/Antigravity-Manager/blob/148838519e12b2f27aec227a4e789e9bacde2f49/src-tauri/src/modules/oauth_server.rs",
+          "bytes": 29071,
+          "sha256": "f19830c5a94721e1b798afb3a4bcad4ba3ca57011564c353db73b1bc75ababe4",
+          "gitBlobSha1": "a70b9d546014e2e01d83f8bb607f512ba6ad9a5c",
+          "matchesTree": true
+        },
+        {
+          "path": "src-tauri/src/proxy/upstream/client.rs",
+          "url": "https://github.com/lbjlaq/Antigravity-Manager/blob/148838519e12b2f27aec227a4e789e9bacde2f49/src-tauri/src/proxy/upstream/client.rs",
+          "bytes": 142044,
+          "sha256": "ece2a1082361c1fb7d925d6bb3ea045fa29b6ce20f579c18476a9a75b5f45244",
+          "gitBlobSha1": "cbc1ec31308a50dbdc11d5b4aca3143ca36bc67d",
+          "matchesTree": true
+        },
+        {
+          "path": "src-tauri/src/proxy/project_resolver.rs",
+          "url": "https://github.com/lbjlaq/Antigravity-Manager/blob/148838519e12b2f27aec227a4e789e9bacde2f49/src-tauri/src/proxy/project_resolver.rs",
+          "bytes": 5459,
+          "sha256": "3e3e5af42936f1c03672587b2d024fd99ffa0891fc00da598e41c8ccf15aece5",
+          "gitBlobSha1": "db4449838d9898120489cfb9729f63d3d7b410df",
+          "matchesTree": true
+        },
+        {
+          "path": "src-tauri/src/proxy/mappers/gemini/wrapper.rs",
+          "url": "https://github.com/lbjlaq/Antigravity-Manager/blob/148838519e12b2f27aec227a4e789e9bacde2f49/src-tauri/src/proxy/mappers/gemini/wrapper.rs",
+          "bytes": 64796,
+          "sha256": "2234b34a09c93eba8460ab6cc8289fca42486c1637a9ad1a29578d9c4c046a4b",
+          "gitBlobSha1": "39c0c722c719b12e01ec71e23d4d847446dfbd0c",
+          "matchesTree": true
+        },
+        {
+          "path": "src-tauri/src/proxy/mappers/gemini/streaming.rs",
+          "url": "https://github.com/lbjlaq/Antigravity-Manager/blob/148838519e12b2f27aec227a4e789e9bacde2f49/src-tauri/src/proxy/mappers/gemini/streaming.rs",
+          "bytes": 25369,
+          "sha256": "0d181200c6daa6387328ed11d96eaaf1a9b1fa36b6ec9875665bde0e29a683bf",
+          "gitBlobSha1": "7a129f812a1764190fb0f5b82ec27f3775cad2df",
+          "matchesTree": true
+        }
+      ]
+    }
+  ],
+  "unverified": [
+    "registered OAuth redirect and active official flow",
+    "minimum and granted scopes",
+    "identity verification and ID token behavior",
+    "token binding and DPoP",
+    "real token refresh and revocation impact",
+    "account entitlement and project discovery",
+    "mandatory request labels, model enums and session lifetime",
+    "Bun fetch accepted by backend",
+    "actual model catalog",
+    "generation and SSE behavior"
+  ],
+  "implementation": "No Gemini auth/provider added; no runtime/dependency/OCI changes."
+}

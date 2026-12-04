@@ -21,11 +21,12 @@
 - `src/proxy/proxy.ts` — HTTP-модуль, экспорт startProxy и его типы.
 - `src/proxy/main.ts` — запуск API или `ainep connect` с переменными окружения.
 - `src/gateway/` — общий TLS/TCP-вход API и CONNECT на одном порту; первый метод выбирает приватный loopback-обработчик, тело не преобразуется. Default CLI запускает его; отдельный connect остаётся совместимым режимом.
-- `src/deploy/` — owner-only деплой OCI на ceph через ramm 0.0.70: проверка архива и checksum, SSH, import k3s и единственный Deployment Recreate. Инфраструктура в соседнем ramm; настоящий прогон запускает владелец, не агент.
+- `bun run deploy` — команда владельца для выкладки готового OCI. Конфигурация и реализация находятся в соседнем ramm, в `settings/ceph/ainep-deploy/`.
 - `src/lifecycle/` — health как в h11-x (/ping, /ready, GET/HEAD) и draining API/CONNECT; SIGTERM/SIGINT, SHUTDOWN_GRACE_MS, ожидание cleanup перед выходом.
 - `src/connect/connect.ts` — отдельный авторизованный HTTP(S) CONNECT listener; фиксированный список хостов авторизации.
 - `src/run/run.ts` — launcher `ainep run claude [args...]`; настройки API/CONNECT только в окружении дочернего процесса, наследование терминала и передача сигналов.
 - `src/chatgpt-auth/` — отдельный согласованный модуль OAuth ChatGPT: вход/выход/status, защищённые файлы, refresh и локальные тесты. HTTP-провайдер подключён к этому модулю.
+- `src/gemini-auth/` — экспериментальный Google OAuth Antigravity: login/status/logout gemini, PKCE, userinfo identity, отдельное хранилище и refresh без обязательной ротации; HTTP-провайдера Gemini пока нет. fixture и тесты используют только искусственные credentials.
 - `src/proxy/proxy.test.ts` — интеграционные проверки с локальным upstream.
 - `src/proxy/limits.test.ts` — общий лимит активных API-запросов и deadline от загрузки тела до окончания ответа, освобождение слотов при ошибках/отмене; только искусственные credentials.
 - `src/privacy/privacy.ts` — ограниченная распаковка, проверка UTF-8/JSON и сохранение исходных байтов.
@@ -39,6 +40,7 @@
 - `docs/client-audit.md` и `docs/client-audit.json` — выводы и обезличенные результаты фактического запуска.
 - `docs/audit.md` — исходный аудит cc-gateway и Claude Code 2.1.281.
 - `docs/decisions.md` — действующие решения и ожидающие согласования вопросы.
+- `docs/gemini-research.md` и `docs/gemini-research.json` — снимок исследования Antigravity HTTP/OAuth, фиксированные публичные исходники и статическая проверка официального CLI. `docs/gemini-auth.md` — реализованный первый auth-модуль; настоящий аккаунт не проверялся.
 - `Dockerfile` и `.dockerignore` — multi-stage OCI-образ для k3s; экспорт через buildx type=oci в dist, параметры runtime и volume — `docs/docker.md`. Compose/Helm/манифесты кластера не входят в этот модуль.
 
 Docker build/test/dependencies работают на BUILDPLATFORM, runtime — на целевой платформе. Это допустимо для текущих pure-JS desy/h11/utftu, без native addons. Linux amd64 Bun под Rosetta на текущем Mac искажает дробные числа; для числовых проверок использовать native builder, не ослаблять тесты под эмуляцию. Источник/ограничения — docs/docker.md.
@@ -69,3 +71,5 @@ CONNECT: команда ainep connect, default 127.0.0.1:8444; для внешн
 Launcher: обязательны GATEWAY_URL и CONNECT_PROXY_URL (origin без пути и credentials, HTTPS вне loopback), GATEWAY_TOKEN. Сам добавляет /claude и proxy credentials. Заменяет обе формы proxy env/NO_PROXY и ANTHROPIC_CUSTOM_HEADERS только у дочернего процесса. Остальное окружение и OAuth клиента наследуются. Без shell/alias/hijack, изменения Keychain и firewall. Тесты используют искусственный claude во временном PATH; не запускать реальный аккаунт для тестов.
 
 ChatGPT auth: `ainep login chatgpt`, `logout chatgpt`, `status chatgpt`; `AINEP_AUTH_DIR` — абсолютная приватная папка, default `~/apps/ainep`. Не требует GATEWAY_TOKEN. `host.json` и `credentials.json` раздельны, 0600, папка 0700. Один аккаунт на папку; при переносе на VPS копируют только credentials.json, сохраняя host.json VPS. Все операции под session.lock; busy отклоняется, аварийный lock автоматически не удаляется. Только официальный OSS OAuth, фиксированные auth endpoints и проверка RS256 ID token. Никаких реальных токенов в тестах, вывода authorization URL с id_token_hint или чтения чужого credentials-хранилища. Refresh вызывается `getChatGptAccessToken`, daemon отсутствует. Провайдер `/chatgpt` согласован и реализован 2026-11-22: GET /chatgpt/v1/models и POST /chatgpt/v1/responses, Responses API с stream=true/store=false, закрытые мультимодальные/tool/reasoning схемы. prepareRequest асинхронный; общий сигнал отменяет OAuth и inference. Ошибки auth имеют стабильный code; неизвестные поля и неподдерживаемые plan-функции отклоняются до OAuth. Инструменты выполняет клиент.
+
+Gemini auth: `ainep login/status/logout gemini`, хранилище `${AINEP_AUTH_DIR}/gemini`, default `~/apps/ainep/gemini`, отдельный session.lock и 0700/0600. Callback-кандидат localhost:51121/oauth-callback, IPv4/IPv6 loopback, state отдельно от PKCE verifier. Шесть scopes из исследования; identity — стабильный id фиксированного Google HTTPS userinfo, не email и не непроверенный ID token. Refresh сохраняет прежний refresh token при отсутствии нового и проверяет subject; 400 invalid_grant очищает только Gemini-сессию. Logout локальный, без remote revoke общего grant. Status не делает сетевых вызовов и оставляет Antigravity access unverified. Discovery/onboarding/AI Credits/HTTP-provider не реализованы; настоящий Google login/refresh не проверялся.

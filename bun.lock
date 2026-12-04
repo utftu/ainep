@@ -9,7 +9,6 @@
       },
       "devDependencies": {
         "@types/bun": "1.3.0",
-        "ramm": "0.0.70",
         "typescript": "5.9.3",
       },
     },
@@ -28,8 +27,6 @@
     "desy": ["desy@0.0.29", "", {}, "sha512-6VM8MvMWRg5Pe2/RRb/mCOldeuH/z3bYzicVEF2lKhlzuDqvEl6yulsZjH8L12t0rIQ4YEjYVa8GGPzrsV0qEQ=="],
 
     "h11": ["h11@1.0.21", "", { "dependencies": { "utftu": "^1.0.33" } }, "sha512-0emFfwZkrrq25BWNEePVVXx1YZvKFbXBSfLIy8/WU1TIGlVHqggIWpLb2uzTEQSpa24n5Y18WhKJ2tOk941zAw=="],
-
-    "ramm": ["ramm@0.0.70", "", {}, "sha512-fKaRIJH8RkQ2z4iENNO0jh+LCgCYcEaAgpmcye7hJCVQtn8e8LbKzCA9sJ7A1HJp7TZHqxeasY1aGEizffAdTg=="],
 
     "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 

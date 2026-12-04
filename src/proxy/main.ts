@@ -7,6 +7,8 @@ import { runChatGptAuth } from "../chatgpt-auth/cli.ts";
 import { ChatGptAuthError, getChatGptAuthDirectory } from "../chatgpt-auth/storage.ts";
 import { ConnectConfigurationError, startConnectProxy } from "../connect/connect.ts";
 import { startGateway } from "../gateway/gateway.ts";
+import { runGeminiAuth } from "../gemini-auth/cli.ts";
+import { GeminiAuthError } from "../gemini-auth/storage.ts";
 import { RunConfigurationError, runClaude } from "../run/run.ts";
 
 import { ProxyConfigurationError } from "./proxy.ts";
@@ -41,7 +43,7 @@ function handleShutdown(server: { shutdown: () => Promise<void> }): void {
 async function main(): Promise<void> {
   const args = Bun.argv.slice(2);
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    console.log(`Usage: ainep [connect | run claude [args...] | login chatgpt | logout chatgpt | status chatgpt | --help | --version]
+    console.log(`Usage: ainep [connect | run claude [args...] | login <chatgpt|gemini> | logout <chatgpt|gemini> | status <chatgpt|gemini> | --help | --version]
 
 Start the gateway. Available providers: /claude and /chatgpt
 
@@ -74,7 +76,13 @@ ChatGPT authorization: ainep login chatgpt | logout chatgpt | status chatgpt
   AINEP_AUTH_DIR Absolute private storage directory (default: ~/apps/ainep)
 Login opens a loopback page for browser authorization. No GATEWAY_TOKEN required.
 ChatGPT API: GET /chatgpt/v1/models, POST /chatgpt/v1/responses
-Client Authorization: Bearer GATEWAY_TOKEN. OpenAI OAuth stays on the server.`);
+Client Authorization: Bearer GATEWAY_TOKEN. OpenAI OAuth stays on the server.
+
+Experimental Gemini authorization: ainep login gemini | logout gemini | status gemini
+  Storage: AINEP_AUTH_DIR/gemini (default: ~/apps/ainep/gemini)
+  Login callback: http://localhost:51121/oauth-callback; browser opens a local landing page.
+No GATEWAY_TOKEN required. Logout is local only. Subscription access is unverified.
+The /gemini HTTP provider is not implemented yet.`);
     return;
   }
   if (args.length === 1 && (args[0] === "--version" || args[0] === "-v")) {
@@ -89,6 +97,13 @@ Client Authorization: Bearer GATEWAY_TOKEN. OpenAI OAuth stays on the server.`);
     // Keep raw filesystem/network failures out of CLI diagnostics, including private paths.
     process.exitCode = await runChatGptAuth(args[0]!, Bun.env).catch((error: unknown) => {
       console.error(error instanceof ChatGptAuthError ? error.message : "ChatGPT authentication failed. Check protected storage and retry.");
+      return 1;
+    });
+    return;
+  }
+  if (args.length === 2 && ["login", "logout", "status"].includes(args[0]!) && args[1] === "gemini") {
+    process.exitCode = await runGeminiAuth(args[0]!, Bun.env).catch((error: unknown) => {
+      console.error(error instanceof GeminiAuthError ? error.message : "Gemini authentication failed. Check protected storage and retry.");
       return 1;
     });
     return;

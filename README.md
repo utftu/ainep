@@ -72,6 +72,22 @@ model/input/stream/store обязательны, input — непустой ма
 
 Подробные схемы и коды ошибок: [docs/chatgpt-contract.md](docs/chatgpt-contract.md). Хранение, refresh и перенос на VPS: [docs/chatgpt-auth.md](docs/chatgpt-auth.md).
 
+## Gemini / Antigravity
+
+Добавлен экспериментальный модуль авторизации личной подписки Google:
+
+```sh
+bun src/proxy/main.ts login gemini
+bun src/proxy/main.ts status gemini
+bun src/proxy/main.ts logout gemini
+```
+
+Для входа и обновления токенов задайте `GEMINI_OAUTH_CLIENT_ID` и `GEMINI_OAUTH_CLIENT_SECRET` своей регистрации Google OAuth в окружении процесса. Для `status` и `logout` эти параметры не нужны.
+
+В сборке: `bun dist/ainep.js login gemini`. Хранилище — `~/apps/ainep/gemini` или подкаталог `gemini` в AINEP_AUTH_DIR; credentials ChatGPT не меняются. Callback — loopback `localhost:51121/oauth-callback`. Logout локальный, без отзыва общего Google grant. Ключ шлюза этим командам не нужен.
+
+Реальный вход и доступ подписки пока не проверены; `status` показывает только сохранённую OAuth-сессию. HTTP-маршрутов `/gemini`, генерации и discovery в этом модуле ещё нет. Контракт, refresh и ограничения — [docs/gemini-auth.md](docs/gemini-auth.md).
+
 ## Сервер
 
 Нужен Bun 1.3.0 или новее:
