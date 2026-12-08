@@ -72,14 +72,14 @@ test("Gemini CLI rejects disabled TLS, relative storage and malformed files with
   }
 });
 
-test("Gemini CLI help describes auth-only support and unsupported arguments never start login", async () => {
+test("Gemini CLI help describes OAuth and API key support and unsupported arguments never start login", async () => {
   const base = await mkdtemp(join(tmpdir(), "ainep-gemini-cli-"));
   try {
     const help = await runCli({ base, args: ["--help"] });
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("login <chatgpt|gemini>");
     expect(help.stdout).toContain("localhost:51121/oauth-callback");
-    expect(help.stdout).toContain("/gemini HTTP provider is not implemented yet");
+    expect(help.stdout).toContain("GEMINI_API_KEY");
     for (const args of [["login", "gemini", "extra"], ["login", "unrecognized-provider"]]) {
       const result = await runCli({ base, args });
       expect(result.code).toBe(1);

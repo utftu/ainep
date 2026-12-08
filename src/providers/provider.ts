@@ -16,8 +16,9 @@ export type ProviderRoute = Route & ({ method: "POST"; checkBody: (value: unknow
 export type Provider = {
   id: string;
   origin: string;
-  gatewayAuth: "x-gateway-token" | "bearer";
+  gatewayAuth: "x-gateway-token" | "bearer" | "gemini";
   routes: ProviderRoute[];
+  matchRoute?: (url: URL) => ProviderRoute | undefined;
   validateRequest: (req: Request) => ProviderError | undefined;
   prepareRequest: (req: Request, signal: AbortSignal) => Promise<Headers | ProviderError>;
   buildResponseHeaders: (response: Response) => Headers;

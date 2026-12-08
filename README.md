@@ -1,6 +1,6 @@
 # ainep
 
-Шлюз запросов к AI-провайдерам с отдельными маршрутами и закрытыми схемами. Claude на `/claude` передаёт клиентский OAuth Bearer к фиксированному upstream; его credentials управляет клиент. ChatGPT на `/chatgpt` использует серверный OAuth разрешённой подписки и отдельный ключ доступа к шлюзу. Это не средство гарантированной анонимности или предотвращения блокировок.
+Шлюз запросов к AI-провайдерам с отдельными маршрутами и закрытыми схемами. Claude на `/claude` передаёт клиентский OAuth Bearer к фиксированному upstream; его credentials управляет клиент. ChatGPT на `/chatgpt` использует серверный OAuth разрешённой подписки и отдельный ключ доступа к шлюзу. Gemini на `/gemini` использует серверный ключ Gemini Developer API.
 
 ## Установка npm-пакета
 
@@ -8,7 +8,7 @@
 
 Health как в h11-x: GET/HEAD `/ping` → `200 pong`, `/ready` → `200 []`, при остановке → `503 ["shutdown"]`. Пробы без авторизации и запросов к провайдерам. SIGTERM/SIGINT дают активным запросам до 25 секунд, затем отменяют оставшиеся и ждут cleanup; настройка `SHUTDOWN_GRACE_MS`. Подробности — [контракт контейнера](docs/docker.md).
 
-API принимает до 16 одновременных запросов суммарно для Claude/ChatGPT, включая открытые SSE. При перегрузке — `429 gateway_busy` и `Retry-After: 1`, без очереди. `GATEWAY_MAX_IN_FLIGHT` меняет лимит; `GATEWAY_REQUEST_TIMEOUT_MS` задаёт полный deadline от чтения тела до конца ответа (по умолчанию 600000 мс). Health-пробы не занимают слоты.
+API принимает до 16 одновременных запросов суммарно для Claude, ChatGPT и Gemini, включая открытые SSE. При перегрузке — HTTP 429 и `Retry-After: 1`, без очереди. `GATEWAY_MAX_IN_FLIGHT` меняет лимит; `GATEWAY_REQUEST_TIMEOUT_MS` задаёт полный deadline от чтения тела до конца ответа (по умолчанию 600000 мс). Health-пробы не занимают слоты.
 
 Подготовлена версия 0.3.0; она ещё не опубликована в registry. Требуется установленный Bun >=1.3.0 в PATH: Node.js сам по себе недостаточен.
 
@@ -72,7 +72,22 @@ model/input/stream/store обязательны, input — непустой ма
 
 Подробные схемы и коды ошибок: [docs/chatgpt-contract.md](docs/chatgpt-contract.md). Хранение, refresh и перенос на VPS: [docs/chatgpt-auth.md](docs/chatgpt-auth.md).
 
-## Gemini / Antigravity
+## Gemini API
+
+Шлюз принимает `POST /gemini/v1/models/{model}:generateContent` и `POST /gemini/v1/models/{model}:streamGenerateContent?alt=sse`. Для beta-функций доступны те же методы под `/gemini/v1beta`. Шлюз проверяет поля по выбранной версии и передаёт запрос в ту же версию Google API. Клиент передаёт ключ ainep в `x-goog-api-key` или `Authorization: Bearer`. Сервер подставляет собственный `GEMINI_API_KEY` и обращается к `generativelanguage.googleapis.com`. Доступные модели и расход квоты определяет проект Google, которому принадлежит ключ. [Методы Gemini API](https://ai.google.dev/api/generate-content) · [Ключи Gemini API](https://ai.google.dev/gemini-api/docs/api-key)
+
+Для потокового запроса задайте `GEMINI_MODEL` равным ID модели, доступной в вашем проекте, и выполните:
+
+```sh
+curl -sS -N --fail-with-body \
+  "https://ainep.utftu.com/gemini/v1/models/${GEMINI_MODEL}:streamGenerateContent?alt=sse" \
+  -H "x-goog-api-key: $GATEWAY_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"contents":[{"role":"user","parts":[{"text":"Ответь одним словом: pong"}]}]}'
+```
+
+Для одного JSON-ответа используйте суффикс `:generateContent`. Потоковый метод без `alt=sse` передаёт JSON-представление Google. Закрытая схема проверяет поля `GenerateContentRequest`, включая мультимодальные части, инструменты, параметры генерации и настройки безопасности. Исходные байты запроса после распаковки, JSON-ответы, SSE и тела ошибок Google проходят через шлюз. Дополнительные методы Gemini и ключи в URL не поддерживаются. При отсутствии серверного ключа маршрут отвечает `503 UNAVAILABLE`. Настройка k3s описана в [инструкции по деплою](docs/deployment.md).
+
+## Экспериментальный OAuth Antigravity
 
 Добавлен экспериментальный модуль авторизации личной подписки Google:
 
@@ -86,7 +101,7 @@ bun src/proxy/main.ts logout gemini
 
 В сборке: `bun dist/ainep.js login gemini`. Хранилище — `~/apps/ainep/gemini` или подкаталог `gemini` в AINEP_AUTH_DIR; credentials ChatGPT не меняются. Callback — loopback `localhost:51121/oauth-callback`. Logout локальный, без отзыва общего Google grant. Ключ шлюза этим командам не нужен.
 
-Реальный вход и доступ подписки пока не проверены; `status` показывает только сохранённую OAuth-сессию. HTTP-маршрутов `/gemini`, генерации и discovery в этом модуле ещё нет. Контракт, refresh и ограничения — [docs/gemini-auth.md](docs/gemini-auth.md).
+Реальный вход и доступ подписки пока не проверены; `status` показывает только сохранённую OAuth-сессию. Маршруты Gemini API используют отдельный ключ Google. Контракт, refresh и ограничения — [docs/gemini-auth.md](docs/gemini-auth.md).
 
 ## Сервер
 
@@ -204,7 +219,7 @@ src/providers/provider.ts определяет контракт: id, фикси�
 GATEWAY_PORT=8443 ainep
 ```
 
-Для внешнего listener задайте GATEWAY_HOST=0.0.0.0, GATEWAY_TOKEN, TLS_CERT_FILE и TLS_KEY_FILE в окружении или .env. На ceph Service публикует его на 443; [деплой через ramm](docs/deployment.md). При необходимости отдельного совместимого CONNECT-listener остаётся `GATEWAY_PORT=8444 ainep connect`.
+Для внешнего listener задайте GATEWAY_HOST=0.0.0.0, GATEWAY_TOKEN, TLS_CERT_FILE и TLS_KEY_FILE в окружении или .env. На ceph Service публикует его на 443; [деплой из ainep](docs/deployment.md). При необходимости отдельного совместимого CONNECT-listener остаётся `GATEWAY_PORT=8444 ainep connect`.
 
 На Mac задайте перед запуском Claude Code (значения в угловых скобках замените своими):
 

@@ -45,7 +45,7 @@ async function main(): Promise<void> {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
     console.log(`Usage: ainep [connect | run claude [args...] | login <chatgpt|gemini> | logout <chatgpt|gemini> | status <chatgpt|gemini> | --help | --version]
 
-Start the gateway. Available providers: /claude and /chatgpt
+Start the gateway. Available providers: /claude, /chatgpt and /gemini
 
 Configure Claude Code: ANTHROPIC_BASE_URL=https://your-gateway/claude
 
@@ -82,7 +82,9 @@ Experimental Gemini authorization: ainep login gemini | logout gemini | status g
   Storage: AINEP_AUTH_DIR/gemini (default: ~/apps/ainep/gemini)
   Login callback: http://localhost:51121/oauth-callback; browser opens a local landing page.
 No GATEWAY_TOKEN required. Logout is local only. Subscription access is unverified.
-The /gemini HTTP provider is not implemented yet.`);
+Gemini API: /gemini/v1/models/{model}:generateContent or :streamGenerateContent?alt=sse
+  For beta features use the same methods under /gemini/v1beta.
+  GEMINI_API_KEY Server-side Google Gemini API key for generation.`);
     return;
   }
   if (args.length === 1 && (args[0] === "--version" || args[0] === "-v")) {
@@ -141,6 +143,7 @@ The /gemini HTTP provider is not implemented yet.`);
     hostname: Bun.env.GATEWAY_HOST ?? "127.0.0.1",
     port: Number(Bun.env.GATEWAY_PORT ?? "8443"),
     tls,
+    geminiApiKey: Bun.env.GEMINI_API_KEY,
     chatGptAuthDirectory: getChatGptAuthDirectory(Bun.env.AINEP_AUTH_DIR),
     log: (event) => console.log(JSON.stringify(event)),
     shutdownGraceMs: Number(Bun.env.SHUTDOWN_GRACE_MS ?? "25000"),
