@@ -1,6 +1,6 @@
 # ainep
 
-Шлюз запросов к AI-провайдерам с отдельными маршрутами и закрытыми схемами. Claude на `/claude` передаёт клиентский OAuth Bearer к фиксированному upstream; его credentials управляет клиент. ChatGPT на `/chatgpt` использует серверный OAuth разрешённой подписки и отдельный ключ доступа к шлюзу. Gemini на `/gemini` использует серверный ключ Gemini Developer API.
+Шлюз запросов к AI-провайдерам с отдельными маршрутами и закрытыми схемами. Claude на `/claude` передаёт клиентский OAuth Bearer к фиксированному upstream; его credentials управляет клиент. ChatGPT на `/chatgpt` использует серверный OAuth разрешённой подписки и отдельный ключ доступа к шлюзу. Antigravity на `/antigravity/openai` выполняет текстовые задачи через официальный CLI по личной подписке.
 
 ## Установка npm-пакета
 
@@ -8,7 +8,7 @@
 
 Health как в h11-x: GET/HEAD `/ping` → `200 pong`, `/ready` → `200 []`, при остановке → `503 ["shutdown"]`. Пробы без авторизации и запросов к провайдерам. SIGTERM/SIGINT дают активным запросам до 25 секунд, затем отменяют оставшиеся и ждут cleanup; настройка `SHUTDOWN_GRACE_MS`. Подробности — [контракт контейнера](docs/docker.md).
 
-API принимает до 16 одновременных запросов суммарно для Claude, ChatGPT и Gemini, включая открытые SSE. При перегрузке — HTTP 429 и `Retry-After: 1`, без очереди. `GATEWAY_MAX_IN_FLIGHT` меняет лимит; `GATEWAY_REQUEST_TIMEOUT_MS` задаёт полный deadline от чтения тела до конца ответа (по умолчанию 600000 мс). Health-пробы не занимают слоты.
+API принимает до 16 одновременных запросов суммарно для Claude, ChatGPT и Antigravity, включая открытые SSE. При перегрузке — HTTP 429 и `Retry-After: 1`, без очереди. `GATEWAY_MAX_IN_FLIGHT` меняет лимит; `GATEWAY_REQUEST_TIMEOUT_MS` задаёт полный deadline от чтения тела до конца ответа (по умолчанию 600000 мс). Health-пробы не занимают слоты.
 
 Подготовлена версия 0.3.0; она ещё не опубликована в registry. Требуется установленный Bun >=1.3.0 в PATH: Node.js сам по себе недостаточен.
 
@@ -72,20 +72,18 @@ model/input/stream/store обязательны, input — непустой ма
 
 Подробные схемы и коды ошибок: [docs/chatgpt-contract.md](docs/chatgpt-contract.md). Хранение, refresh и перенос на VPS: [docs/chatgpt-auth.md](docs/chatgpt-auth.md).
 
-## Gemini API
+## Antigravity по личной подписке
 
-Шлюз принимает `POST /gemini/v1/models/{model}:generateContent` и `POST /gemini/v1/models/{model}:streamGenerateContent?alt=sse`. Для beta-функций доступны те же методы под `/gemini/v1beta`. Шлюз проверяет поля по выбранной версии и передаёт запрос в ту же версию Google API. Клиент передаёт ключ ainep в `x-goog-api-key` или `Authorization: Bearer`. Сервер подставляет собственный `GEMINI_API_KEY` и обращается к `generativelanguage.googleapis.com`. Доступные модели и расход квоты определяет проект Google, которому принадлежит ключ. [Методы Gemini API](https://ai.google.dev/api/generate-content) · [Ключи Gemini API](https://ai.google.dev/gemini-api/docs/api-key)
-
-Для потокового запроса задайте `GEMINI_MODEL` равным ID модели, доступной в вашем проекте, и выполните:
+`POST /antigravity/openai/v1/responses` принимает одну текстовую задачу для официального агента Google. В OpenAI SDK задайте `base_url="https://ainep.utftu.com/antigravity/openai/v1"`, передайте ключ ainep как `api_key` и вызовите `client.responses.create(model="antigravity", input="Объясни этот diff …")`. Текст доступен в `response.output_text`. Модель внутри агента определяет конфигурация официального CLI.
 
 ```sh
-curl -sS -N --fail-with-body \
-  "https://ainep.utftu.com/gemini/v1/models/${GEMINI_MODEL}:streamGenerateContent?alt=sse" \
-  -H "x-goog-api-key: $GATEWAY_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"contents":[{"role":"user","parts":[{"text":"Ответь одним словом: pong"}]}]}'
+curl --fail-with-body https://ainep.utftu.com/antigravity/openai/v1/responses \
+  -H "Authorization: Bearer $GATEWAY_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"antigravity","input":"Ответь одним словом: готово"}'
 ```
 
-Для одного JSON-ответа используйте суффикс `:generateContent`. Потоковый метод без `alt=sse` передаёт JSON-представление Google. Закрытая схема проверяет поля `GenerateContentRequest`, включая мультимодальные части, инструменты, параметры генерации и настройки безопасности. Исходные байты запроса после распаковки, JSON-ответы, SSE и тела ошибок Google проходят через шлюз. Дополнительные методы Gemini и ключи в URL не поддерживаются. При отсутствии серверного ключа маршрут отвечает `503 UNAVAILABLE`. Настройка k3s описана в [инструкции по деплою](docs/deployment.md).
+Для SSE добавьте `"stream": true` и используйте `curl -N`. Части текста приходят в `response.output_text.delta`, итог в `response.completed`, ошибка агента в `response.failed`. При отсутствии входа работник возвращает `antigravity_auth_required` (HTTP 503 для JSON). Другие ошибки выполнения дают HTTP 502 для JSON. Работник обслуживает одну задачу одновременно, при занятости отдаёт 429. Доступны поля `model`, `input` и `stream`. Каждый запрос начинает отдельный разговор. Файлы, терминал, MCP и веб-инструменты ограничены правилами разрешений CLI. Для генерации нужна активная сессия официального CLI в контейнере работника. [Вход на ceph](docs/deployment.md#личный-аккаунт-antigravity) · [Протокол headless CLI](https://antigravity.google/docs/cli/headless/)
 
 ## Экспериментальный OAuth Antigravity
 
@@ -101,7 +99,7 @@ bun src/proxy/main.ts logout gemini
 
 В сборке: `bun dist/ainep.js login gemini`. Хранилище — `~/apps/ainep/gemini` или подкаталог `gemini` в AINEP_AUTH_DIR; credentials ChatGPT не меняются. Callback — loopback `localhost:51121/oauth-callback`. Logout локальный, без отзыва общего Google grant. Ключ шлюза этим командам не нужен.
 
-Реальный вход и доступ подписки пока не проверены; `status` показывает только сохранённую OAuth-сессию. Маршруты Gemini API используют отдельный ключ Google. Контракт, refresh и ограничения — [docs/gemini-auth.md](docs/gemini-auth.md).
+Реальный вход и доступ подписки пока не проверены; `status` показывает только сохранённую OAuth-сессию. Для задач через `/antigravity` вход выполняется отдельно в `agy`. Контракт, refresh и ограничения — [docs/gemini-auth.md](docs/gemini-auth.md).
 
 ## Сервер
 

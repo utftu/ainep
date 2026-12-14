@@ -7,7 +7,7 @@ import { checkGracePeriod, createLifecycle, createProbe, type Lifecycle } from "
 import { getChatGptAccessToken } from "../chatgpt-auth/chatgpt-auth.ts";
 import { getChatGptAuthDirectory } from "../chatgpt-auth/storage.ts";
 import { createChatGptProvider, type ChatGptTokenSource } from "../providers/chatgpt/chatgpt.ts";
-import { createGeminiError, createGeminiProvider } from "../providers/gemini/gemini.ts";
+import { antigravityProvider } from "../providers/antigravity/antigravity.ts";
 import { claudeProvider } from "../providers/claude/claude.ts";
 import type { Provider, ProviderError, ProviderRoute } from "../providers/provider.ts";
 
@@ -17,7 +17,6 @@ export class ProxyConfigurationError extends Error {}
 
 export type ProxyOptions = {
   gatewayToken: string;
-  geminiApiKey?: string;
   hostname?: string;
   port?: number;
   tls?: TLSOptions;
@@ -58,11 +57,7 @@ function checkToken(token: string): boolean {
   return true;
 }
 
-function createError(req: Request, error: ProviderError): Response {
-  if (new URL(req.url).pathname.startsWith("/gemini/")) {
-    return createGeminiError(error);
-  }
-  const { status, message, code } = error;
+function createError({ status, message, code }: ProviderError): Response {
   return Response.json({ type: "error", error: { type: "gateway_error", message, code } }, {
     status,
     headers: { "cache-control": "no-store" },
@@ -71,25 +66,18 @@ function createError(req: Request, error: ProviderError): Response {
 
 function createCancellationError(req: Request, shutdown: AbortSignal): Response {
   if (req.signal.aborted) {
-    return createError(req, { status: 499, message: "Client disconnected", code: "client_disconnected" });
+    return createError({ status: 499, message: "Client disconnected", code: "client_disconnected" });
   }
   if (shutdown.aborted) {
-    return createError(req, { status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" });
+    return createError({ status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" });
   }
-  return createError(req, { status: 504, message: "Request deadline exceeded", code: "upstream_timeout" });
+  return createError({ status: 504, message: "Request deadline exceeded", code: "upstream_timeout" });
 }
 
 function authenticate({ req, expectedHash, scheme }: { req: Request; expectedHash: Buffer; scheme: Provider["gatewayAuth"] }): boolean {
   const authorization = req.headers.get("authorization");
   const bearer = authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined;
-  let token = scheme === "x-gateway-token" ? req.headers.get("x-gateway-token") : bearer;
-  if (scheme === "gemini") {
-    const key = req.headers.get("x-goog-api-key");
-    if ((key !== null && authorization !== null) || req.headers.has("x-api-key") || req.headers.has("x-gateway-token")) {
-      return false;
-    }
-    token = key ?? bearer;
-  }
+  const token = scheme === "x-gateway-token" ? req.headers.get("x-gateway-token") : bearer;
   if (token === null || token === undefined) {
     return false;
   }
@@ -99,10 +87,10 @@ function authenticate({ req, expectedHash, scheme }: { req: Request; expectedHas
 
 async function readBody({ req, maxBodyBytes, signal, shutdown }: { req: Request; maxBodyBytes: number; signal: AbortSignal; shutdown: AbortSignal }): Promise<Buffer<ArrayBuffer> | Response> {
   if (Number(req.headers.get("content-length")) > maxBodyBytes) {
-    return createError(req, { status: 413, message: "Request body is too large", code: "body_too_large" });
+    return createError({ status: 413, message: "Request body is too large", code: "body_too_large" });
   }
   if (req.body === null) {
-    return createError(req, { status: 400, message: "Request body is required", code: "unsupported_request" });
+    return createError({ status: 400, message: "Request body is required", code: "unsupported_request" });
   }
   // Read the original Request: h11's size-limit module currently drops its AbortSignal.
   const reader = req.body.getReader();
@@ -120,7 +108,7 @@ async function readBody({ req, maxBodyBytes, signal, shutdown }: { req: Request;
         return createCancellationError(req, shutdown);
       }
       if (chunk === undefined) {
-        return createError(req, { status: 400, message: "Request body could not be read", code: "unsupported_request" });
+        return createError({ status: 400, message: "Request body could not be read", code: "unsupported_request" });
       }
       if (chunk.done) {
         return Buffer.concat(chunks, size);
@@ -128,7 +116,7 @@ async function readBody({ req, maxBodyBytes, signal, shutdown }: { req: Request;
       size += chunk.value.byteLength;
       if (size > maxBodyBytes) {
         await reader.cancel().catch(() => undefined);
-        return createError(req, { status: 413, message: "Request body is too large", code: "body_too_large" });
+        return createError({ status: 413, message: "Request body is too large", code: "body_too_large" });
       }
       chunks.push(chunk.value);
     }
@@ -187,10 +175,10 @@ function trackResponse(body: ReadableStream<Uint8Array>, options: { signal: Abor
 
 async function handleRequest(req: Request, options: Omit<Parameters<typeof forwardRequest>[1], "signal" | "expire"> & { requestTimeoutMs: number; maxInFlight: number }, lifecycle: Lifecycle): Promise<Response> {
   if (lifecycle.draining) {
-    return createError(req, { status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" });
+    return createError({ status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" });
   }
   if (lifecycle.active >= options.maxInFlight) {
-    const response = createError(req, { status: 429, message: "Gateway is busy. Retry later", code: "gateway_busy" });
+    const response = createError({ status: 429, message: "Gateway is busy. Retry later", code: "gateway_busy" });
     response.headers.set("retry-after", "1");
     return response;
   }
@@ -348,19 +336,29 @@ async function forwardRequest(req: Request, options: {
   const incoming = new URL(req.url);
   const invalid = options.provider.validateRequest(req);
   if (invalid !== undefined) {
-    return createError(req, invalid);
+    return createError(invalid);
   }
+  const { route } = options;
+  let responseType = typeof route.responseType === "string" ? route.responseType : undefined;
   let bytes: Buffer<ArrayBuffer> | undefined;
-  if (options.route.method === "POST") {
+  if (route.method === "POST") {
     if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
-      return createError(req, { status: 415, message: "Expected application/json", code: "unsupported_content" });
+      return createError({ status: 415, message: "Expected application/json", code: "unsupported_content" });
     }
     const body = await readBody({ req, maxBodyBytes: options.maxBodyBytes, signal, shutdown: options.shutdown });
     if (body instanceof Response) {
       return body;
     }
     const sanitized = await sanitizeBody({
-      body, checkBody: options.route.checkBody,
+      body, checkBody: (value) => {
+        if (!route.checkBody(value)) {
+          return false;
+        }
+        if (typeof route.responseType === "function") {
+          responseType = route.responseType(value);
+        }
+        return true;
+      },
       encoding: req.headers.get("content-encoding") ?? undefined, maxBodyBytes: options.maxBodyBytes,
     });
     options.expire();
@@ -369,11 +367,11 @@ async function forwardRequest(req: Request, options: {
     }
     if ("status" in sanitized) {
       const code = sanitized.status === 413 ? "body_too_large" : sanitized.status === 415 ? "unsupported_content" : "unsupported_request";
-      return createError(req, { ...sanitized, code });
+      return createError({ ...sanitized, code });
     }
     bytes = sanitized.body;
   } else if (req.body !== null || req.headers.has("transfer-encoding") || Number(req.headers.get("content-length")) > 0) {
-    return createError(req, { status: 400, message: "GET request body is not supported", code: "unsupported_request" });
+    return createError({ status: 400, message: "GET request body is not supported", code: "unsupported_request" });
   }
 
   // Only a matched route and provider-validated query reach the fixed origin.
@@ -391,7 +389,7 @@ async function forwardRequest(req: Request, options: {
     return createCancellationError(req, options.shutdown);
   }
   if (!(headers instanceof Headers)) {
-    return createError(req, headers);
+    return createError(headers);
   }
   const response = await fetch(upstream, {
     method: options.route.method,
@@ -405,18 +403,18 @@ async function forwardRequest(req: Request, options: {
     if (signal.aborted) {
       return createCancellationError(req, options.shutdown);
     }
-    return createError(req, { status: 502, message: "Upstream request failed", code: "upstream_error" });
+    return createError({ status: 502, message: "Upstream request failed", code: "upstream_error" });
   }
   if (response.status >= 300 && response.status < 400) {
     await response.body?.cancel();
-    return createError(req, { status: 502, message: "Upstream redirects are not allowed", code: "upstream_error" });
+    return createError({ status: 502, message: "Upstream redirects are not allowed", code: "upstream_error" });
   }
   let responseBody = response.body;
   const responseHeaders = options.provider.buildResponseHeaders(response);
-  if (response.ok && options.route.responseType !== undefined) {
-    const expected = options.route.responseType === "sse" ? "text/event-stream" : "application/json";
+  if (response.ok && responseType !== undefined) {
+    const expected = responseType === "sse" ? "text/event-stream" : "application/json";
     let contentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
-    if (contentType === undefined && options.provider.id === "chatgpt" && options.route.responseType === "sse" && responseBody !== null) {
+    if (contentType === undefined && options.provider.id === "chatgpt" && responseType === "sse" && responseBody !== null) {
       responseBody = await recognizeSse(responseBody) ?? null;
       if (responseBody !== null) {
         contentType = expected;
@@ -429,7 +427,7 @@ async function forwardRequest(req: Request, options: {
     }
     if (contentType !== expected || responseBody === null) {
       await responseBody?.cancel();
-      return createError(req, { status: 502, message: "Unsupported upstream response format", code: "upstream_error" });
+      return createError({ status: 502, message: "Unsupported upstream response format", code: "upstream_error" });
     }
   }
 
@@ -446,10 +444,7 @@ export function startProxy(options: ProxyOptions): ProxyServer {
   if (!isAbsolute(directory)) {
     throw new ProxyConfigurationError("AINEP_AUTH_DIR must be an absolute path");
   }
-  if (options.geminiApiKey === options.gatewayToken) {
-    throw new ProxyConfigurationError("Gemini and gateway credentials must be distinct");
-  }
-  const providers = [createGeminiProvider(options.geminiApiKey), claudeProvider, createChatGptProvider({
+  const providers = [antigravityProvider, claudeProvider, createChatGptProvider({
     getAccessToken: options.chatGptAccessToken ?? ((signal) => getChatGptAccessToken({ directory, signal })),
   })];
   const maxBodyBytes = options.maxBodyBytes ?? 16 * 1024 * 1024;
@@ -482,11 +477,7 @@ export function startProxy(options: ProxyOptions): ProxyServer {
 
   const gatewayHash = createHash("sha256").update(options.gatewayToken).digest();
   const h11 = new H11();
-  type Destination = { provider: Provider; upstreamOrigin: string };
-  type Match = Destination & { route: ProviderRoute };
-  const routes = new Map<string, Match>();
-  const dynamic: Destination[] = [];
-  const matched = new WeakMap<Request, Match>();
+  const routes = new Map<string, { provider: Provider; upstreamOrigin: string; route: ProviderRoute }>();
   for (const id in options.upstreamOrigins) {
     if (!providers.some((provider) => provider.id === id)) {
       throw new ProxyConfigurationError("Unknown upstream provider override");
@@ -497,32 +488,19 @@ export function startProxy(options: ProxyOptions): ProxyServer {
     if (probe !== undefined) {
       return probe;
     }
-    const url = new URL(req.url);
-    let match = routes.get(url.pathname);
-    if (match === undefined) {
-      for (const destination of dynamic) {
-        const route = destination.provider.matchRoute!(url);
-        if (route !== undefined) {
-          match = { ...destination, route };
-          break;
-        }
-      }
-    }
-    if (match !== undefined) {
-      matched.set(req, match);
-    }
-    const scheme = match?.provider.gatewayAuth ?? (url.pathname.startsWith("/gemini/") ? "gemini" : undefined);
+    const match = routes.get(new URL(req.url).pathname);
+    const scheme = match?.provider.gatewayAuth;
     const authorized = scheme === undefined
       ? authenticate({ req, expectedHash: gatewayHash, scheme: "x-gateway-token" }) || authenticate({ req, expectedHash: gatewayHash, scheme: "bearer" })
       : authenticate({ req, expectedHash: gatewayHash, scheme });
     if (!authorized) {
-      return createError(req, { status: 401, message: "Unauthorized", code: "gateway_unauthorized" });
+      return createError({ status: 401, message: "Unauthorized", code: "gateway_unauthorized" });
     }
     if (lifecycle.draining) {
-      return createError(req, { status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" });
+      return createError({ status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" });
     }
     if (match === undefined || req.method !== match.route.method) {
-      return createError(req, { status: 404, message: "Route not supported" });
+      return createError({ status: 404, message: "Route not supported" });
     }
     return handleRequest(req, {
       ...match, requestTimeoutMs, maxBodyBytes, maxInFlight, shutdown: lifecycle.signal,
@@ -537,15 +515,12 @@ export function startProxy(options: ProxyOptions): ProxyServer {
       throw new ProxyConfigurationError("Upstream must use HTTPS; HTTP is allowed only for a local test server");
     }
     const destination = { upstreamOrigin: upstream.origin, provider };
-    if (provider.matchRoute) {
-      dynamic.push(destination);
-    }
     for (const route of provider.routes) {
       routes.set(route.path, { ...destination, route });
     }
   }
-  h11.onNotFound = ({ req }) => createError(req, { status: 404, message: "Route not supported" });
-  h11.onError = ({ req }) => createError(req, { status: 500, message: "Request could not be processed" });
+  h11.onNotFound = () => createError({ status: 404, message: "Route not supported" });
+  h11.onError = () => createError({ status: 500, message: "Request could not be processed" });
   h11.ee.on("response", ({ req, res, ms }) => {
     if (options.closeConnections) {
       res.headers.set("connection", "close");
@@ -553,7 +528,7 @@ export function startProxy(options: ProxyOptions): ProxyServer {
     if (createProbe(req, false) !== undefined) {
       return;
     }
-    const match = matched.get(req);
+    const match = routes.get(new URL(req.url).pathname);
     options.log?.({ provider: match?.provider.id ?? "rejected", route: match?.route.name ?? "rejected", status: res.status, durationMs: Math.round(ms) });
   });
 

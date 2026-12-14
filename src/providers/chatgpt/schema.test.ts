@@ -169,7 +169,10 @@ test("ChatGPT image and file sources require one supported representation", () =
 });
 
 test("ChatGPT reasoning and structured output settings are closed, including nested values", () => {
-  for (const reasoning of [{ effort: "ultra" }, { mode: "unknown" }, { summary: "unknown" }, { context: "unknown" }, { effort: [] }]) {
+  for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+    expect(checkChatGptRequest({ ...createRequest(), reasoning: { effort } })).toBe(true);
+  }
+  for (const reasoning of [{ effort: "ultra" }, { effort: "persistent" }, { effort: "unknown" }, { mode: "unknown" }, { summary: "unknown" }, { context: "unknown" }, { effort: [] }]) {
     expect(checkChatGptRequest({ ...createRequest(), reasoning })).toBe(false);
   }
   for (const format of [{ type: "unknown" }, { type: "json_schema", name: "fixture", schema: [] }, { type: "json_schema", schema: {} }]) {
@@ -177,5 +180,30 @@ test("ChatGPT reasoning and structured output settings are closed, including nes
   }
   for (const type of ["text", "json_object"]) {
     expect(checkChatGptRequest({ ...createRequest(), text: { format: { type } } })).toBe(true);
+  }
+});
+
+test("ChatGPT validates mode settings and stateless hosted tool history", () => {
+  const agent = { agent_name: "/root" };
+  const experimental = { persistent: { deadline: "24h" } };
+  const timing = [
+    { type: "reasoning_deadline", id: "r", deadline: "2026-12-08T14:00:00Z", reason: "activated" },
+    { type: "clock_call", id: "c", call_id: "time" },
+    { type: "clock_call_output", id: "o", call_id: "time", output: "2026-12-08T13:00:00Z" },
+  ];
+  const collaboration = [
+    { type: "multi_agent_call", id: "c", call_id: "spawn", action: "spawn_agent", arguments: "{}", agent },
+    { type: "multi_agent_call_output", id: "o", call_id: "spawn", action: "spawn_agent", output: [{ type: "output_text", text: "{}", annotations: [] }], agent },
+    { type: "agent_message", id: "m", author: "/root/a", recipient: "/root", content: [{ type: "encrypted_content", encrypted_content: "opaque" }], agent },
+  ];
+  const request = createRequest();
+  expect(checkChatGptRequest({ ...request, reasoning: { experimental }, tools: [{ type: "clock" }], input: timing })).toBe(true);
+  expect(checkChatGptRequest({ ...request, multi_agent: { enabled: true }, input: collaboration })).toBe(true);
+  for (const settings of [
+    { reasoning: { experimental } }, { reasoning: { experimental, effort: "max" }, tools: [{ type: "clock" }] },
+    { reasoning: { experimental: { persistent: { deadline: "2h" } } }, tools: [{ type: "clock" }] },
+    { multi_agent: { enabled: true, max_concurrent_subagents: 0 } }, { multi_agent: { enabled: true, extra: true } },
+  ]) {
+    expect(checkChatGptRequest({ ...request, ...settings })).toBe(false);
   }
 });

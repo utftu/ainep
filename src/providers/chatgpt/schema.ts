@@ -128,6 +128,7 @@ const tokenProbability = createObject({ token: text, bytes: d.array(d.number().i
 const logprob = createObject({
   token: text, bytes: d.array(d.number().int().min(0).max(255)), logprob: number, top_logprobs: d.array(tokenProbability),
 });
+const agent = allowAbsent(createObject({ agent_name: identifier }));
 const assistantContent = d.mixed().oneOf([
   createObject({ type: choose(["output_text"]), text, annotations: d.array(annotation), logprobs: allowAbsent(d.array(logprob)) }),
   createObject({ type: choose(["refusal"]), refusal: text }),
@@ -142,7 +143,7 @@ const message = d.mixed().oneOf([
     type: allowAbsent(choose(["message"])), role: choose(["assistant"]),
     content: d.mixed().oneOf([text, d.array(inputContent)]), phase,
   }),
-  createObject({ type: choose(["message"]), id: identifier, role: choose(["assistant"]), status, content: d.array(assistantContent), phase }),
+  createObject({ type: choose(["message"]), id: identifier, role: choose(["assistant"]), status, agent, content: d.array(assistantContent), phase }),
 ]);
 const caller = allowAbsent(allowNull(createObject({ type: choose(["direct"]) })));
 const functionTool = createObject({
@@ -182,7 +183,7 @@ const toolChoice = d.mixed().oneOf([
   createObject({ type: choose(["allowed_tools"]), mode: choose(["auto", "required"]), tools: d.array(toolReference).min(1) }),
 ]);
 const functionCall = createObject({
-  type: choose(["function_call"]), arguments: text, call_id: identifier, name: d.string(),
+  type: choose(["function_call"]), agent, arguments: text, call_id: identifier, name: d.string(),
   id: allowAbsent(identifier), namespace: allowAbsent(d.string()), status: allowAbsent(status), async: allowAbsent(d.boolean()), caller,
 });
 const functionOutput = createObject({
@@ -195,7 +196,7 @@ const customCall = createObject({
 });
 const customOutput = createObject({ type: choose(["custom_tool_call_output"]), call_id: identifier, output: outputContent, id: allowAbsent(identifier), caller });
 const reasoningItem = createObject({
-  type: choose(["reasoning"]), id: identifier,
+  type: choose(["reasoning"]), agent, id: identifier,
   summary: d.array(createObject({ type: choose(["summary_text"]), text })),
   encrypted_content: allowAbsent(nullableText),
   content: allowAbsent(d.array(createObject({ type: choose(["reasoning_text"]), text }))), status: allowAbsent(status),
@@ -209,20 +210,36 @@ const webAction = d.mixed().oneOf([
   createObject({ type: choose(["find_in_page"]), pattern: text, url: allowAbsent(nullableText) }),
 ]);
 const webCall = createObject({
-  type: choose(["web_search_call"]), id: identifier,
+  type: choose(["web_search_call"]), agent, id: identifier,
   status: choose(["in_progress", "searching", "completed", "failed", "incomplete"]), action: allowAbsent(webAction),
 });
 const additionalTools = createObject({ type: choose(["additional_tools"]), role: choose(["developer"]), tools: d.array(d.mixed().oneOf([clientTool, namespace])), id: allowAbsent(nullableId) });
-const item = d.mixed().oneOf([message, functionCall, functionOutput, customCall, customOutput, reasoningItem, webCall, additionalTools]);
+const collaborationAction = choose(["spawn_agent", "send_message", "followup_task", "wait_agent", "interrupt_agent", "list_agents"]);
+const hostedItems = [
+  createObject({ type: choose(["multi_agent_call"]), agent, id: identifier, call_id: identifier, action: collaborationAction, arguments: text }),
+  createObject({ type: choose(["multi_agent_call_output"]), agent, id: identifier, call_id: identifier, action: collaborationAction, output: d.array(assistantContent) }),
+  createObject({ type: choose(["agent_message"]), agent, id: identifier, author: identifier, recipient: identifier,
+    content: d.array(createObject({ type: choose(["encrypted_content"]), encrypted_content: text })) }),
+  createObject({ type: choose(["compaction"]), agent, id: identifier, encrypted_content: text }),
+  createObject({ type: choose(["reasoning_deadline"]), id: identifier, deadline: identifier, reason: choose(["activated", "updated", "turn_start"]) }),
+  createObject({ type: choose(["current_time_reminder"]), id: identifier, current_time: identifier }),
+  createObject({ type: choose(["clock_call"]), id: identifier, call_id: identifier }),
+  createObject({ type: choose(["clock_call_output"]), id: identifier, call_id: identifier, output: text }),
+];
+const item = d.mixed().oneOf([...hostedItems, message, functionCall, functionOutput, customCall, customOutput, reasoningItem, webCall, additionalTools]);
 const format = d.mixed().oneOf([
   createObject({ type: choose(["text", "json_object"]) }),
   createObject({ type: choose(["json_schema"]), name: d.string(), schema: userSchema, description: allowAbsent(text), strict: allowAbsent(allowNull(d.boolean())) }),
 ]);
 const generation = createObject({
   model: d.string().max(256), input: d.array(item).min(1), stream: d.boolean().test((value) => value === true ? "" : "Expected true"), store: d.boolean().test((value) => value === false ? "" : "Expected false"),
-  instructions: allowAbsent(text), tools: allowAbsent(d.array(d.mixed().oneOf([namespace, webSearch]))),
+  instructions: allowAbsent(text), tools: allowAbsent(d.array(d.mixed().oneOf([namespace, webSearch, createObject({ type: choose(["clock"]) })]))),
   tool_choice: allowAbsent(toolChoice), parallel_tool_calls: allowAbsent(d.boolean()),
+  multi_agent: allowAbsent(createObject({
+    enabled: d.boolean(), max_concurrent_subagents: allowAbsent(d.number().int().min(1).max(Number.MAX_SAFE_INTEGER)),
+  })),
   reasoning: allowAbsent(allowNull(createObject({
+    experimental: allowAbsent(createObject({ persistent: createObject({ deadline: choose(["24h"]) }) })),
     effort: allowAbsent(allowNull(choose(["none", "minimal", "low", "medium", "high", "xhigh", "max"]))),
     summary: allowAbsent(allowNull(choose(["auto", "concise", "detailed"]))),
     context: allowAbsent(allowNull(choose(["auto", "current_turn", "all_turns"]))), mode: allowAbsent(choose(["standard", "pro"])),
@@ -231,6 +248,12 @@ const generation = createObject({
   include: allowAbsent(d.array(choose(["reasoning.encrypted_content", "message.input_image.image_url", "web_search_call.action.sources"]))),
   stream_options: allowAbsent(allowNull(createObject({ include_obfuscation: allowAbsent(d.boolean()) }))),
   prompt_cache_key: allowAbsent(d.string()),
+}).test((value) => {
+  if (value.reasoning?.experimental?.persistent &&
+    (value.reasoning.effort !== undefined || !value.tools?.some((tool: { type: string }) => tool.type === "clock"))) {
+    return "Persistent reasoning requires clock and no effort";
+  }
+  return "";
 });
 
 export function checkChatGptRequest(value: unknown): boolean {

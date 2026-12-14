@@ -9,7 +9,7 @@ import { checkDeploymentInput, createDeployment, readArtifact, sourceImage } fro
 async function createArchive(directory: string, architecture: string): Promise<string> {
   const root = join(directory, architecture);
   await mkdir(join(root, "blobs/sha256"), { recursive: true });
-  const config = JSON.stringify({ os: "linux", architecture, config: { User: "1000:1000", Entrypoint: ["bun", "/app/ainep.js"] } });
+  const config = JSON.stringify({ os: "linux", architecture, config: { Labels: { "com.utftu.ainep.antigravity-worker": "1" }, User: "1000:1000", Entrypoint: ["bun", "/app/ainep.js"] } });
   const configHash = createHash("sha256").update(config).digest("hex");
   const manifest = JSON.stringify({ config: { digest: `sha256:${configHash}` }, layers: [] });
   const manifestHash = createHash("sha256").update(manifest).digest("hex");
@@ -45,6 +45,14 @@ test("deployment validates a synthetic OCI artifact and derives its immutable im
     expect(pod.containers[0].imagePullPolicy).toBe("Never");
     expect(pod.containers[0].ports).toEqual([{ name: "https", containerPort: 8443 }]);
     expect(pod.containers[0].env[0].valueFrom.secretKeyRef).toEqual({ name: "ainep-gateway", key: "GATEWAY_TOKEN" });
+    expect(pod.automountServiceAccountToken).toBe(false);
+    const worker = pod.containers[1];
+    expect(worker.image).toBe(input.image);
+    expect(worker.args).toEqual(["antigravity-worker"]);
+    expect(worker.env).toBeUndefined();
+    expect(worker.ports).toBeUndefined();
+    expect(worker.volumeMounts.map((volume: any) => volume.mountPath)).toEqual(["/home/bun", "/tmp"]);
+    expect(worker.securityContext.capabilities.drop).toEqual(["ALL"]);
     for (const [probe, path] of [["startupProbe", "/ping"], ["livenessProbe", "/ping"], ["readinessProbe", "/ready"]] as const) {
       const command = pod.containers[0][probe].exec.command;
       expect(command.slice(0, 2)).toEqual(["bun", "--eval"]);

@@ -41,10 +41,11 @@
 | Поле | Поддерживаемое значение |
 | --- | --- |
 | instructions | Строка, включая пустую |
-| tools | Массив namespace-объектов и web_search; function/custom вне namespace передаются через additional_tools |
+| tools | Массив namespace, web_search и clock; function/custom вне namespace передаются через additional_tools |
 | tool_choice | none / auto / required, выбор function/custom по name либо allowed_tools с mode auto/required и закрытыми ссылками на известные инструменты |
 | parallel_tool_calls | boolean |
-| reasoning | Закрытый объект effort, summary, context, mode |
+| reasoning | Закрытый объект effort, summary, context, mode, experimental.persistent |
+| multi_agent | enabled и необязательное положительное целое max_concurrent_subagents |
 | text | Закрытый объект verbosity и format |
 | include | Массив известных значений: reasoning.encrypted_content, message.input_image.image_url, web_search_call.action.sources |
 | stream_options | Закрытый объект с необязательным include_obfuscation: boolean |
@@ -71,6 +72,7 @@ Gateway не загружает image/file URL, не открывает лока
 - `function` внутри namespace: type, name; parameters и output_schema — объекты JSON Schema, description и strict — по нативному формату. Optional/nullable значения сохраняются согласно API. Ключи внутри JSON Schema произвольные.
 - `custom` внутри namespace: type, name, необязательные description и format. Format — `{type: "text"}` либо `{type: "grammar", syntax: "lark" | "regex", definition: string}`. Gateway не исполняет grammar.
 - У function/custom принимается async: boolean; allowed_callers ограничен direct. Defer_loading допускается только false либо отсутствует: tool_search в этом режиме недоступен.
+- `clock` принимает только поле type.
 - `web_search` / `web_search_2025_08_26`: необязательные external_web_access, filters.allowed_domains, search_context_size low/medium/high и user_location с известными type/city/country/region/timezone. Применимость поиска определяется моделью и политикой аккаунта.
 
 `additional_tools` в input содержит type, role developer, tools и необязательный id. В tools разрешены function/custom напрямую либо namespace с теми же закрытыми схемами. Это штатный альтернативный способ передать function/custom в режиме подписки; gateway не переносит определения между полями и не переименовывает инструменты.
@@ -96,12 +98,14 @@ Caller допускает только закрытый объект `{type: "di
 
 `reasoning`:
 
-- effort: none/minimal/low/medium/high/xhigh/max.
+- Для `effort` в Responses API предусмотрены `none`, `minimal`, `low`, `medium`, `high`, `xhigh` и `max`. Доступность зависит от модели.
 - summary: auto/concise/detailed.
 - context: auto/current_turn/all_turns.
 - mode: standard/pro.
 
 Все поля необязательны; поддерживаемые значения и доступность pro проверяет выбранная модель/OpenAI. Gateway не устанавливает собственный effort/mode и не переключает тариф при отказе.
+
+Для multi-agent клиент передаёт `multi_agent: {enabled: true, max_concurrent_subagents: 5}` и заголовок `OpenAI-Beta: responses_multi_agent=v1`. Для persistent клиент передаёт `reasoning.experimental.persistent.deadline: "24h"`, опускает effort и включает hosted tool `clock`. Шлюз проверяет структуру и пересылает принятые байты. Поддержка модели и подписки определяется OpenAI. Как значения effort строки `ultra` и `persistent` отклоняются при валидации.
 
 `reasoning` item в input: обязательные type, id, summary (массив `{type: "summary_text", text}`, может быть пустым); необязательные encrypted_content (строка/null), content (массив `{type: "reasoning_text", text}`) и status in_progress/completed/incomplete. Gateway не расшифровывает и не меняет encrypted_content.
 
@@ -113,7 +117,7 @@ Caller допускает только закрытый объект `{type: "di
 - format: `{type: "text"}`, `{type: "json_object"}` либо `{type: "json_schema", name, schema, description?, strict?}`.
 - schema — пользовательский объект JSON Schema с произвольными ключами; description/strict следуют нативной optional/nullable схеме. Семантическую поддержку схемы обеспечивает OpenAI.
 
-Настройки публичного API не считаются автоматически доступными по подписке. Запрещены temperature, top_p, top_logprobs, max_output_tokens, max_tool_calls, metadata, background, conversation, previous_response_id, moderation, multi_agent, prompt, prompt_cache_retention, safety_identifier, truncation и user. Service-tier overrides также не включены в контракт. Неизвестные дополнительные настройки дают 400, а не молча удаляются.
+Настройки публичного API не считаются автоматически доступными по подписке. Запрещены temperature, top_p, top_logprobs, max_output_tokens, max_tool_calls, metadata, background, conversation, previous_response_id, moderation, prompt, prompt_cache_retention, safety_identifier, truncation и user. Service-tier overrides также не включены в контракт. Неизвестные дополнительные настройки дают 400, а не молча удаляются.
 
 Не принимаются image_generation, file_search, Code Interpreter, native computer use, hosted MCP/connectors, tool_search и programmatic_tool_calling. Audio/video input и отдельные endpoints Files/Audio/Images не предоставляются. Изображение как вход поддерживается; генерация изображения hosted tool этим режимом подписки не поддерживается.
 
@@ -171,7 +175,7 @@ GET models возвращает JSON OpenAI без преобразования 
 
 Клиент считает генерацию успешной только после response.completed; response.failed, response.incomplete и преждевременное завершение потока означают отдельные исходы. После начала потока gateway может только прервать передачу при сетевой ошибке или deadline.
 
-Upstream HTTP-ошибки передаются с исходными статусом и телом, в том числе 401/403/429. Входящие заголовки клиента не копируются; upstream получает только content-type для POST, accept, accept-encoding: identity и серверный authorization. В ответе разрешены content-type, x-request-id, retry-after, x-ratelimit-*; gateway добавляет cache-control: no-store. Cookies, forwarding, credentials, content-length/content-encoding не копируются.
+Upstream HTTP-ошибки передаются с исходными статусом и телом, в том числе 401/403/429. Шлюз формирует content-type для POST, accept, accept-encoding: identity и серверный authorization. Для POST разрешён заголовок OpenAI-Beta с единственным значением responses_multi_agent=v1. В ответе разрешены content-type, x-request-id, retry-after, x-ratelimit-*; gateway добавляет cache-control: no-store. Cookies, forwarding, credentials, content-length/content-encoding не копируются.
 
 ## Ошибки ainep
 

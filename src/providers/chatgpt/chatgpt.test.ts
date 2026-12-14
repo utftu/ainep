@@ -388,3 +388,24 @@ test("ChatGPT missing disk session gives 503 while Claude remains available", as
   expect(claude.status).toBe(200);
   await claude.text();
 });
+
+test("ChatGPT forwards native modes unchanged and only the allowed beta", async () => {
+  const seen: [string, string | null][] = [];
+  const gateway = startGateway(startMock(async (req) => {
+    seen.push([await req.text(), req.headers.get("openai-beta")]);
+    return createStream({});
+  }));
+  const cases = [
+    { mode: { reasoning: { effort: "max" }, multi_agent: { enabled: true, max_concurrent_subagents: 5 } }, beta: "responses_multi_agent=v1" },
+    { mode: { reasoning: { experimental: { persistent: { deadline: "24h" } } }, tools: [{ type: "clock" }] }, beta: null },
+  ];
+  for (const { mode, beta } of cases) {
+    const raw = JSON.stringify({ ...JSON.parse(body), ...mode }, null, 2) + "\n";
+    const response = await send(gateway, { body: raw, headers: beta ? { "openai-beta": beta } : {} });
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(seen.at(-1)).toEqual([raw, beta]);
+  }
+  expect((await send(gateway, { headers: { "openai-beta": "responses_multi_agent=v1,unlisted" } })).status).toBe(400);
+  expect(seen).toHaveLength(2);
+});

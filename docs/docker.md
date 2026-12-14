@@ -15,7 +15,7 @@ docker buildx build --platform linux/amd64 --provenance=false \
 
 Требуется buildx builder с поддержкой OCI exporter. OCI-формат задаётся явно через `type=oci`; `--provenance=false` оставляет в архиве только образ без отдельного attestation manifest. Архив создаётся локально, без публикации в registry. Подробнее — [OCI exporter Docker Build](https://docs.docker.com/build/exporters/oci-docker/).
 
-Для ARM64 используйте `--platform linux/arm64` и соответствующее имя архива. Архитектура образа должна соответствовать узлу k3s. Builder выполняет frozen install, check, test и build. В runtime копируются JS-сборка, production node_modules и LICENSE. Bun зафиксирован на версии 1.3.0 и digest образа; приложение не требует Bun на самом узле k3s.
+Для ARM64 используйте `--platform linux/arm64` и соответствующее имя архива. Архитектура образа должна соответствовать узлу k3s. Builder выполняет frozen install, check, test и build. В runtime копируются JS-сборка, production node_modules, LICENSE и официальный Antigravity CLI 1.5.27 для целевой архитектуры. Dockerfile сверяет SHA-512 архива CLI перед распаковкой. Bun зафиксирован на версии 1.3.0 и digest образа; приложение не требует Bun на самом узле k3s.
 
 Стадии зависимостей и build используют BUILDPLATFORM, runtime — выбранную целевую платформу. Текущие production-зависимости desy/h11/utftu содержат JavaScript без native addons, поэтому JS-сборку и зависимости можно копировать между архитектурами. При появлении нативных зависимостей эту схему нужно пересмотреть.
 
@@ -42,6 +42,7 @@ Entry point: `bun /app/ainep.js`. Kubernetes command переопределят�
 | Режим | args | Порт по умолчанию |
 | --- | --- | --- |
 | Единый API Claude/ChatGPT + CONNECT | отсутствуют | 8443/TCP |
+| Работник Antigravity | `["antigravity-worker"]` | 8445, только loopback внутри pod |
 | Отдельный CONNECT, совместимый режим | `["connect"]` | 8444/TCP |
 | Версия/справка | `["--version"]` / `["--help"]` | — |
 

@@ -102,4 +102,4 @@ Google может не вернуть новый refresh token. Тогда со�
 
 Локальные тесты проверяют Google OAuth на искусственном upstream, PKCE/state/callback, userinfo identity, scopes, refresh с ротацией/без неё, terminal/transient failures, account switch, redirects, размер/UTF-8, symlink/hardlink/FIFO/права, stale lock, отмену и SIGTERM в отдельном процессе. В полном прогоне 158 тестов вместе с существующими Claude/ChatGPT/API/CONNECT.
 
-Настоящие login, granted scopes, refresh и доступ подписки не проверялись. HTTP-маршруты публичного Gemini API используют серверный GEMINI_API_KEY. Этот модуль не делает ainep неотличимым от официального клиента и не обещает защиту от блокировки.
+Настоящие login, granted scopes, refresh и доступ подписки не проверялись. За вход для задач по подписке отвечает официальный agy в отдельном контейнере. Этот модуль не делает ainep неотличимым от официального клиента и не обещает защиту от блокировки.

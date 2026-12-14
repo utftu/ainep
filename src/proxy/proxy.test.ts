@@ -127,7 +127,7 @@ describe("proxy boundaries", () => {
   test("rejects unknown routes, methods and query parameters", async () => {
     let calls = 0;
     const gateway = startGateway(startMock(() => { calls++; return new Response(); }));
-    for (const path of ["/v1/messages", "/v1/messages/count_tokens", "/openai/v1/messages", "/claude", "/claude/api/event_logging/v2/batch", "/claude/claude/v1/messages", "/claude/v1/messages/extra", "/api/event_logging/v2/batch", "/_health", "//example.invalid/claude/v1/messages", "/claude/v1/messages/"]) {
+    for (const path of ["/v1/messages", "/v1/messages/count_tokens", "/openai/v1/messages", "/gemini/v1/models/test:generateContent", "/gemini/v1beta/models/test:streamGenerateContent", "/claude", "/claude/api/event_logging/v2/batch", "/claude/claude/v1/messages", "/claude/v1/messages/extra", "/api/event_logging/v2/batch", "/_health", "//example.invalid/claude/v1/messages", "/claude/v1/messages/"]) {
       const response = await fetch(`${gateway.url.origin}${path}`, { method: "POST", headers: { "x-gateway-token": gatewayToken, authorization: `Bearer ${accessToken}` } });
       expect(response.status).toBe(404);
     }

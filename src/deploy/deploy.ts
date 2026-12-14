@@ -90,6 +90,9 @@ export async function readArtifact(path: string): Promise<DeploymentInput> {
     JSON.stringify(config.config?.Entrypoint) !== JSON.stringify(["bun", "/app/ainep.js"])) {
     throw new Error("Expected the ainep Linux amd64 runtime with UID 1000");
   }
+  if (config.config.Labels?.["com.utftu.ainep.antigravity-worker"] !== "1") {
+    throw new Error("Rebuild the OCI archive with the Antigravity worker before deployment");
+  }
   const checksum = createHash("sha256").update(Buffer.from(await Bun.file(path).arrayBuffer())).digest("hex");
   return { archive: `/apps/ainep/releases/${checksum}.oci.tar`, checksum, manifest: digest.slice(7), image: `${sourceImage}-${digest.slice(7)}` };
 }
@@ -124,13 +127,12 @@ export function createDeployment(input: DeploymentInput): KubeResource[] {
         metadata: { labels: { app: namespace } },
         spec: {
           nodeSelector: { "kubernetes.io/hostname": "ceph" },
-          automountServiceAccountToken: false, terminationGracePeriodSeconds: 60,
+          enableServiceLinks: false, automountServiceAccountToken: false, terminationGracePeriodSeconds: 60,
           securityContext: { runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true },
           containers: [{
             name: namespace, image: input.image, imagePullPolicy: "Never",
             env: [
               { name: "GATEWAY_TOKEN", valueFrom: { secretKeyRef: { name: "ainep-gateway", key: "GATEWAY_TOKEN" } } },
-              { name: "GEMINI_API_KEY", valueFrom: { secretKeyRef: { name: "ainep-gemini", key: "GEMINI_API_KEY", optional: true } } },
               { name: "GATEWAY_HOST", value: "0.0.0.0" }, { name: "GATEWAY_PORT", value: "8443" },
               { name: "AINEP_AUTH_DIR", value: "/data" }, { name: "TLS_CERT_FILE", value: "/run/tls/tls.crt" },
               { name: "TLS_KEY_FILE", value: "/run/tls/tls.key" }, { name: "SHUTDOWN_GRACE_MS", value: "25000" },
@@ -143,8 +145,23 @@ export function createDeployment(input: DeploymentInput): KubeResource[] {
             readinessProbe: { exec: { command: createProbeCommand("/ready") }, periodSeconds: 5, timeoutSeconds: 5 },
             startupProbe: { exec: { command: createProbeCommand("/ping") }, periodSeconds: 2, timeoutSeconds: 5, failureThreshold: 30 },
             volumeMounts: [{ name: "auth", mountPath: "/data" }, { name: "tls", mountPath: "/run/tls", readOnly: true }],
+          }, {
+            name: "antigravity", image: input.image, imagePullPolicy: "Never",
+            args: ["antigravity-worker"], workingDir: "/tmp",
+            readinessProbe: {
+              exec: { command: ["bun", "-e", 'process.exit((await fetch("http://127.0.0.1:8445/ready", {method:"HEAD",redirect:"error"})).ok ? 0 : 1)'] },
+              periodSeconds: 10, timeoutSeconds: 3,
+            },
+            securityContext: { readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
+            resources: { requests: { cpu: "50m", memory: "128Mi" } },
+            volumeMounts: [
+              { name: "antigravity-home", mountPath: "/home/bun" },
+              { name: "antigravity-tmp", mountPath: "/tmp" },
+            ],
           }],
           volumes: [
+            { name: "antigravity-home", hostPath: { path: "/apps/ainep/antigravity", type: "Directory" } },
+            { name: "antigravity-tmp", emptyDir: { sizeLimit: "256Mi" } },
             { name: "auth", hostPath: { path: authPath, type: "Directory" } },
             { name: "tls", secret: { secretName: "ainep-tls", defaultMode: 0o444 } },
           ],

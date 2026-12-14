@@ -34,6 +34,10 @@ function validateRequest(req: Request): ProviderError | undefined {
   if (req.headers.has("x-api-key") || req.headers.has("x-gateway-token")) {
     return { status: 401, code: "gateway_unauthorized", message: "Use only the gateway Bearer credential." };
   }
+  const beta = req.headers.get("openai-beta");
+  if (beta !== null && (req.method !== "POST" || beta !== "responses_multi_agent=v1")) {
+    return { status: 400, code: "unsupported_request", message: "Unsupported OpenAI beta header." };
+  }
   if (new URL(req.url).search !== "") {
     return { status: 400, code: "unsupported_request", message: "Query parameters are not supported." };
   }
@@ -72,6 +76,9 @@ export function createChatGptProvider(options: { getAccessToken: ChatGptTokenSou
       });
       if (req.method === "POST") {
         headers.set("content-type", "application/json");
+        if (req.headers.get("openai-beta") === "responses_multi_agent=v1") {
+          headers.set("openai-beta", "responses_multi_agent=v1");
+        }
       }
       return headers;
     },
