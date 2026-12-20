@@ -30,7 +30,7 @@ function checkToken(token: string): boolean {
   return true;
 }
 
-function validateRequest(req: Request): ProviderError | undefined {
+export function validateChatGptRequest(req: Request): ProviderError | undefined {
   if (req.headers.has("x-api-key") || req.headers.has("x-gateway-token")) {
     return { status: 401, code: "gateway_unauthorized", message: "Use only the gateway Bearer credential." };
   }
@@ -44,10 +44,15 @@ function validateRequest(req: Request): ProviderError | undefined {
   return;
 }
 
+const subscriptionHeaders = new Set([
+  "x-codex-primary-used-percent", "x-codex-primary-window-minutes", "x-codex-primary-reset-at",
+  "x-codex-secondary-used-percent", "x-codex-secondary-window-minutes", "x-codex-secondary-reset-at",
+]);
+
 function buildResponseHeaders(response: Response): Headers {
   const headers = new Headers({ "cache-control": "no-store" });
   for (const [name, value] of response.headers) {
-    if (["content-type", "x-request-id", "retry-after"].includes(name) || name.startsWith("x-ratelimit-")) {
+    if (["content-type", "x-request-id", "retry-after"].includes(name) || name.startsWith("x-ratelimit-") || subscriptionHeaders.has(name)) {
       headers.set(name, value);
     }
   }
@@ -61,7 +66,7 @@ export function createChatGptProvider(options: { getAccessToken: ChatGptTokenSou
       { name: "models", method: "GET", path: "/chatgpt/v1/models", upstreamPath: "/v1/models", responseType: "json" },
       { name: "responses", method: "POST", path: "/chatgpt/v1/responses", upstreamPath: "/v1/responses", responseType: "sse", checkBody: checkChatGptRequest },
     ],
-    validateRequest,
+    validateRequest: validateChatGptRequest,
     async prepareRequest(req, signal): Promise<Headers | ProviderError> {
       const token = await options.getAccessToken(signal).catch(formatAuthError);
       if (typeof token !== "string") {

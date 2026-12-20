@@ -3,7 +3,7 @@ import type { Server } from "bun";
 import { request } from "node:http";
 import { gzipSync } from "node:zlib";
 
-import { type ProxyOptions, startProxy } from "./proxy.ts";
+import { type ProxyEvent, type ProxyOptions, type ProxyServer, startProxy } from "./proxy.ts";
 
 const gatewayToken = "gateway-test-token-00000000000000000000";
 const accessToken = "upstream-test-token-0000000000000000000";
@@ -15,7 +15,7 @@ function startMock(handler: (req: Request) => Response | Promise<Response>): Ser
   return server;
 }
 
-function startGateway(upstream: Server<any>, options: Partial<ProxyOptions> = {}): Server<any> {
+function startGateway(upstream: Server<any>, options: Partial<ProxyOptions> = {}): ProxyServer {
   const server = startProxy({ gatewayToken, upstreamOrigins: { claude: upstream.url.origin }, port: 0, ...options });
   servers.push(server);
   return server;
@@ -232,7 +232,10 @@ describe("proxy boundaries", () => {
     expect(response.status).toBe(429);
     expect(response.headers.get("retry-after")).toBe("3");
     expect(await response.json()).toEqual({ error: "synthetic upstream error" });
-    expect(logs).toEqual([{ provider: "claude", route: "messages", status: 429, durationMs: expect.any(Number) }]);
+    expect(logs).toEqual([{
+      provider: "claude", route: "messages", status: 429, outcome: "error",
+      responseMs: expect.any(Number), durationMs: expect.any(Number),
+    }]);
   });
 
   test("refuses unsafe listener and upstream configuration", () => {
@@ -251,10 +254,30 @@ describe("proxy boundaries", () => {
 });
 
 describe("stream lifecycle", () => {
+  function openStream(): Response {
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode(": ping\n\n")); },
+    }), { headers: { "content-type": "text/event-stream" } });
+  }
+
+  test("logs rejected requests once without arbitrary paths and ignores health checks", async () => {
+    const logs: ProxyEvent[] = [];
+    const gateway = startGateway(startMock(() => new Response()), { log: (event) => logs.push(event) });
+    for (const path of ["/ready", "/ping", "/private-route?secret=value"]) {
+      await (await fetch(new URL(path, gateway.url))).text();
+    }
+    expect(logs).toEqual([{
+      provider: "rejected", route: "rejected", status: 401, outcome: "error",
+      responseMs: expect.any(Number), durationMs: expect.any(Number),
+    }]);
+  });
+
   test("delivers the first SSE chunk before the upstream finishes", async () => {
+    const logs: ProxyEvent[] = [];
     const stream = new TransformStream();
     const writer = stream.writable.getWriter();
-    const gateway = startGateway(startMock(() => new Response(stream.readable, { headers: { "content-type": "text/event-stream" } })));
+    const gateway = startGateway(startMock(() => new Response(stream.readable, { headers: { "content-type": "text/event-stream" } })),
+      { log: (event) => logs.push(event) });
     const pending = send(gateway);
     const chunk = new TextEncoder().encode("event: message_start\ndata: {}\n\n");
     const written = writer.write(chunk);
@@ -262,18 +285,34 @@ describe("stream lifecycle", () => {
     const reader = response.body!.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toBe(new TextDecoder().decode(chunk));
     await written;
+    await Bun.sleep(20);
+    const stop = new TextEncoder().encode('event: message_stop\ndata: {"type":"message_stop","text":"private"}\n\n');
+    await writer.write(stop);
+    expect((await reader.read()).value).toEqual(stop);
+    expect(logs).toHaveLength(0);
     await writer.close();
     expect((await reader.read()).done).toBe(true);
+    expect(logs).toEqual([{
+      provider: "claude", route: "messages", status: 200, outcome: "complete", streamOutcome: "completed",
+      responseMs: expect.any(Number), durationMs: expect.any(Number),
+    }]);
+    expect(logs[0]!.durationMs).toBeGreaterThan(logs[0]!.responseMs);
   });
 
   test("times out an upstream that never responds", async () => {
+    const logs: ProxyEvent[] = [];
     const gateway = startGateway(startMock(async (req) => await new Promise<Response>((resolve) => {
       req.signal.addEventListener("abort", () => resolve(new Response()), { once: true });
-    })), { requestTimeoutMs: 30 });
-    expect((await send(gateway)).status).toBe(504);
+    })), { requestTimeoutMs: 30, log: (event) => logs.push(event) });
+    const response = await send(gateway);
+    expect(response.status).toBe(504);
+    await response.text();
+    expect(logs).toMatchObject([{ status: 504, outcome: "timeout" }]);
+    expect(logs[0]).not.toHaveProperty("streamOutcome");
   });
 
   test("disconnecting the client aborts the upstream request", async () => {
+    const logs: ProxyEvent[] = [];
     const disconnected = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
     const upstream = startMock(async (req) => {
@@ -285,16 +324,31 @@ describe("stream lifecycle", () => {
         }, { once: true });
       });
     });
-    const gateway = startGateway(upstream);
+    const gateway = startGateway(upstream, { log: (event) => logs.push(event) });
     const controller = new AbortController();
     const pending = send(gateway, { signal: controller.signal }).catch(() => undefined);
     await entered.promise;
     controller.abort();
     await pending;
     await disconnected.promise;
+    await gateway.drain();
+    expect(logs).toMatchObject([{ status: 499, outcome: "cancelled" }]);
+  });
+
+  test("an upstream connection failure after headers keeps the HTTP status", async () => {
+    const logs: ProxyEvent[] = [];
+    const upstream = startMock(openStream);
+    const gateway = startGateway(upstream, { log: (event) => logs.push(event) });
+    const response = await send(gateway);
+    const reader = response.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    await upstream.stop(true);
+    await reader.read().catch(() => undefined);
+    expect(logs).toMatchObject([{ status: 200, outcome: "error", streamOutcome: "unconfirmed" }]);
   });
 
   test("disconnecting during SSE closes the upstream connection", async () => {
+    const logs: ProxyEvent[] = [];
     const disconnected = Promise.withResolvers<void>();
     const upstream = startMock((req) => {
       return new Response(new ReadableStream({
@@ -307,27 +361,41 @@ describe("stream lifecycle", () => {
         },
       }), { headers: { "content-type": "text/event-stream" } });
     });
-    const gateway = startGateway(upstream);
+    const gateway = startGateway(upstream, { log: (event) => logs.push(event) });
     const controller = new AbortController();
     const response = await send(gateway, { signal: controller.signal });
     const reader = response.body!.getReader();
     expect((await reader.read()).done).toBe(false);
     controller.abort();
     await disconnected.promise;
+    await gateway.drain();
+    expect(logs).toMatchObject([{ status: 200, outcome: "cancelled", streamOutcome: "unconfirmed" }]);
   });
 
   test("the deadline remains active after SSE response headers", async () => {
+    const logs: ProxyEvent[] = [];
     const upstream = startMock((req) => new Response(new ReadableStream({
       start(controller): void {
         controller.enqueue(new TextEncoder().encode("data: {}\n\n"));
         req.signal.addEventListener("abort", () => controller.close(), { once: true });
       },
     }), { headers: { "content-type": "text/event-stream" } }));
-    const gateway = startGateway(upstream, { requestTimeoutMs: 100 });
+    const gateway = startGateway(upstream, { requestTimeoutMs: 100, log: (event) => logs.push(event) });
     const response = await send(gateway);
     const reader = response.body!.getReader();
     expect((await reader.read()).done).toBe(false);
     const result = await reader.read().catch(() => ({ done: true }));
     expect(result.done).toBe(true);
+    expect(logs).toMatchObject([{ status: 200, outcome: "timeout", streamOutcome: "unconfirmed" }]);
+  });
+
+  test("forced shutdown is distinct from a client disconnect", async () => {
+    const logs: ProxyEvent[] = [];
+    const gateway = startGateway(startMock(openStream), { shutdownGraceMs: 0, log: (event) => logs.push(event) });
+    const response = await send(gateway);
+    const reader = response.body!.getReader();
+    await reader.read();
+    await gateway.shutdown();
+    expect(logs).toMatchObject([{ status: 200, outcome: "shutdown", streamOutcome: "unconfirmed" }]);
   });
 });

@@ -20,7 +20,7 @@ if (args[0] === "--plan") {
 }
 const context = new Context({ address: cephAddress, user: "root" });
 await execCommandOverSsh(
-  `test -d ${quoteShell(dirname(input.archive))} && test -d /apps/ainep/antigravity || { echo 'Missing ainep infrastructure directories. Run bun settings/ceph/client.ts in ramm first.' >&2; exit 1; }`,
+  `test -d ${quoteShell(dirname(input.archive))} && test -d /apps/ainep/antigravity && test -d /apps/ainep/codex || { echo 'Missing ainep infrastructure directories. Run bun settings/ceph/client.ts in ramm first.' >&2; exit 1; }`,
   context,
 );
 // copyFilesToServer inserts the local rsync source into a shell command without quoting it.

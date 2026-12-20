@@ -3,11 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-async function runCli(env: Record<string, string>): Promise<{ code: number; stderr: string }> {
+async function runCli(env: Record<string, string>, ...args: string[]): Promise<{ code: number; stderr: string }> {
   const cwd = await mkdtemp(join(tmpdir(), "ainep-cli-"));
   try {
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts")], {
-      cwd, env, stdin: "ignore", stdout: "ignore", stderr: "pipe",
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), ...args], {
+      cwd, env: { AINEP_AUTH_DIR: cwd, ...env }, stdin: "ignore", stdout: "ignore", stderr: "pipe",
     });
     const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     return { code, stderr };
@@ -15,6 +15,14 @@ async function runCli(env: Record<string, string>): Promise<{ code: number; stde
     await rm(cwd, { recursive: true, force: true });
   }
 }
+
+test("CLI rejects retired Gemini authentication commands", async () => {
+  for (const command of ["login", "status", "logout"]) {
+    const result = await runCli({}, command, "gemini");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Unsupported arguments");
+  }
+});
 
 test("CLI explains missing gateway configuration", async () => {
   const result = await runCli({});

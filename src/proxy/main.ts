@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 import { version } from "../../package.json";
 
@@ -7,9 +9,8 @@ import { runChatGptAuth } from "../chatgpt-auth/cli.ts";
 import { ChatGptAuthError, getChatGptAuthDirectory } from "../chatgpt-auth/storage.ts";
 import { ConnectConfigurationError, startConnectProxy } from "../connect/connect.ts";
 import { startGateway } from "../gateway/gateway.ts";
-import { runGeminiAuth } from "../gemini-auth/cli.ts";
-import { GeminiAuthError } from "../gemini-auth/storage.ts";
 import { startWorker } from "../providers/antigravity/worker.ts";
+import { startCodexWorker } from "../providers/codex/worker.ts";
 import { RunConfigurationError, runClaude } from "../run/run.ts";
 
 import { ProxyConfigurationError } from "./proxy.ts";
@@ -44,7 +45,7 @@ function handleShutdown(server: { shutdown: () => Promise<void> }): void {
 async function main(): Promise<void> {
   const args = Bun.argv.slice(2);
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    console.log(`Usage: ainep [connect | run claude [args...] | login <chatgpt|gemini> | logout <chatgpt|gemini> | status <chatgpt|gemini> | --help | --version]
+    console.log(`Usage: ainep [connect | run claude [args...] | login chatgpt | logout chatgpt | status chatgpt | --help | --version]
 
 Start the gateway. Available providers: /claude, /chatgpt and /antigravity/openai
 Antigravity worker (pod loopback only): ainep antigravity-worker
@@ -77,22 +78,19 @@ Claude must be installed in PATH. Arguments and terminal are passed through.
 ChatGPT authorization: ainep login chatgpt | logout chatgpt | status chatgpt
   AINEP_AUTH_DIR Absolute private storage directory (default: ~/apps/ainep)
 Login opens a loopback page for browser authorization. No GATEWAY_TOKEN required.
-ChatGPT API: GET /chatgpt/v1/models, POST /chatgpt/v1/responses
+ChatGPT API: GET /chatgpt/v1/models, POST /chatgpt/v1/responses, GET /chatgpt/v1/usage
+Codex usage worker (pod loopback only): ainep codex-worker. Sign in with codex login in that container.
 Client Authorization: Bearer GATEWAY_TOKEN. OpenAI OAuth stays on the server.
 
-Experimental Gemini authorization: ainep login gemini | logout gemini | status gemini
-  Storage: AINEP_AUTH_DIR/gemini (default: ~/apps/ainep/gemini)
-  Login callback: http://localhost:51121/oauth-callback; browser opens a local landing page.
-No GATEWAY_TOKEN required. Logout is local only. Subscription access is unverified.
-Antigravity tasks: POST /antigravity/openai/v1/responses. Sign in with agy acp --login in the worker container.`);
+Antigravity: GET /antigravity/openai/v1/models, POST /antigravity/openai/v1/responses, GET /antigravity/openai/v1/usage. Sign in with agy acp --login in the worker container.`);
     return;
   }
   if (args.length === 1 && (args[0] === "--version" || args[0] === "-v")) {
     console.log(version);
     return;
   }
-  if (args.length === 1 && args[0] === "antigravity-worker") {
-    const worker = startWorker();
+  if (args.length === 1 && (args[0] === "antigravity-worker" || args[0] === "codex-worker")) {
+    const worker = args[0] === "codex-worker" ? startCodexWorker() : startWorker({ sessionDirectory: join(homedir(), ".ainep") });
     process.once("SIGTERM", () => void worker.stop());
     process.once("SIGINT", () => void worker.stop());
     return;
@@ -105,13 +103,6 @@ Antigravity tasks: POST /antigravity/openai/v1/responses. Sign in with agy acp -
     // Keep raw filesystem/network failures out of CLI diagnostics, including private paths.
     process.exitCode = await runChatGptAuth(args[0]!, Bun.env).catch((error: unknown) => {
       console.error(error instanceof ChatGptAuthError ? error.message : "ChatGPT authentication failed. Check protected storage and retry.");
-      return 1;
-    });
-    return;
-  }
-  if (args.length === 2 && ["login", "logout", "status"].includes(args[0]!) && args[1] === "gemini") {
-    process.exitCode = await runGeminiAuth(args[0]!, Bun.env).catch((error: unknown) => {
-      console.error(error instanceof GeminiAuthError ? error.message : "Gemini authentication failed. Check protected storage and retry.");
       return 1;
     });
     return;

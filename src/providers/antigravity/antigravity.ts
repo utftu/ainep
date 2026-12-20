@@ -1,7 +1,17 @@
+import { createHmac } from "node:crypto";
+
 import type { Provider } from "../provider.ts";
 
+import { checkInput, type MessageInput } from "./input.ts";
+
+export class AgentLoginRequired extends Error {}
+
 export const workerPort = 8445;
-export type Task = { model: "antigravity"; input: string; stream?: boolean };
+export type Task = { model: string; input: string | MessageInput; stream?: boolean; previous_response_id?: string };
+
+export function checkModel(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9._-]{0,127}$/.test(value);
+}
 
 export function checkTask(value: unknown): value is Task {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -9,17 +19,25 @@ export function checkTask(value: unknown): value is Task {
   }
   const task = value as Partial<Task>;
   for (const key in task) {
-    if (key !== "model" && key !== "input" && key !== "stream") {
+    if (key !== "model" && key !== "input" && key !== "stream" && key !== "previous_response_id") {
       return false;
     }
   }
-  return task.model === "antigravity" && typeof task.input === "string" && task.input.trim().length > 0 &&
+  if (task.previous_response_id !== undefined && (typeof task.previous_response_id !== "string" ||
+    !/^resp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(task.previous_response_id))) {
+    return false;
+  }
+  return checkModel(task.model) && checkInput(task.input) &&
     (task.stream === undefined || typeof task.stream === "boolean");
 }
 
 export const antigravityProvider: Provider = {
   id: "antigravity", origin: `http://127.0.0.1:${workerPort}`, gatewayAuth: "bearer",
   routes: [{
+    method: "GET", path: "/antigravity/openai/v1/models", upstreamPath: "/models", name: "models", responseType: "json",
+  }, {
+    method: "GET", path: "/antigravity/openai/v1/usage", upstreamPath: "/usage", name: "usage", responseType: "json",
+  }, {
     method: "POST", path: "/antigravity/openai/v1/responses", upstreamPath: "/responses", name: "responses",
     checkBody: checkTask, responseType: (body) => (body as Task).stream ? "sse" : "json",
   }],
@@ -28,8 +46,15 @@ export const antigravityProvider: Provider = {
       return { status: 400, message: "Unsupported query or authentication header.", code: "unsupported_request" };
     }
   },
-  async prepareRequest() {
-    return new Headers({ "content-type": "application/json", "accept-encoding": "identity" });
+  async prepareRequest(req) {
+    const headers = new Headers({ "content-type": "application/json", "accept-encoding": "identity" });
+    if (req.method === "POST") {
+      const project = req.headers.get("x-ainep-project") ?? "";
+      const owner = createHmac("sha256", req.headers.get("authorization")!.slice(7))
+        .update("ainep:antigravity:v1:" + project).digest("hex");
+      headers.set("x-ainep-owner", owner);
+    }
+    return headers;
   },
   buildResponseHeaders(response) {
     const headers = new Headers({ "cache-control": "no-store" });

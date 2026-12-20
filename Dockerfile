@@ -22,6 +22,22 @@ RUN set -eu; \
     echo "$hash  /tmp/agy.tgz" | sha512sum -c -; \
     tar -xzOf /tmp/agy.tgz antigravity > /usr/local/bin/agy; chmod 0755 /usr/local/bin/agy
 
+FROM scratch AS codex-amd64
+ADD --checksum=sha256:a0bf572d2f93f056c6712a6da348e96078dc84f3885fd7be67807ef389cb3978 https://github.com/openai/codex/releases/download/rust-v0.166.0/codex-x86_64-unknown-linux-musl.tar.gz /codex.tgz
+
+FROM scratch AS codex-arm64
+ADD --checksum=sha256:94eb707605ec2646b2e05b7edf7c4e7b3ccf02b16237c34ae9beb8cfb7f810a9 https://github.com/openai/codex/releases/download/rust-v0.166.0/codex-aarch64-unknown-linux-musl.tar.gz /codex.tgz
+
+FROM codex-${TARGETARCH} AS codex-archive
+FROM dependencies AS codex-cli
+ARG TARGETARCH
+COPY --from=codex-archive /codex.tgz /tmp/codex.tgz
+RUN set -eu; \
+    case "$TARGETARCH" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) exit 1 ;; esac; \
+    tar -xzOf /tmp/codex.tgz "codex-$arch-unknown-linux-musl" > /usr/local/bin/codex; \
+    chmod 0755 /usr/local/bin/codex; \
+    bun -e 'import {rootCertificates} from "node:tls"; if (!rootCertificates.length) process.exit(1); await Bun.write("/tmp/ca-certificates.crt", rootCertificates.join("\n") + "\n")'
+
 FROM dependencies AS build
 COPY tsconfig.json ./
 COPY src ./src
@@ -33,7 +49,7 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 
 FROM oven/bun:1.3.0@sha256:00cccad6e9c66bbacc250851f689168606aaea551ac473e908bbcf00a5645025 AS runtime
-LABEL com.utftu.ainep.antigravity-worker="1"
+LABEL com.utftu.ainep.antigravity-worker="1" com.utftu.ainep.codex-worker="1"
 WORKDIR /app
 # AINEP_AUTH_DIR is only a public mount path; credentials are supplied at runtime.
 ENV NODE_ENV=production \
@@ -42,6 +58,8 @@ ENV NODE_ENV=production \
 COPY --from=production-dependencies /app/node_modules ./node_modules
 COPY --from=build /app/dist/ainep.js ./ainep.js
 COPY --from=antigravity-cli /usr/local/bin/agy /usr/local/bin/agy
+COPY --from=codex-cli /usr/local/bin/codex /usr/local/bin/codex
+COPY --from=codex-cli /tmp/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY LICENSE ./LICENSE
 RUN mkdir /data && chown 1000:1000 /data && chmod 0700 /data
 USER 1000:1000

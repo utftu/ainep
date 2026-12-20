@@ -12,6 +12,7 @@
 
 | Метод и внешний путь | Фиксированное назначение |
 | --- | --- |
+| GET `/chatgpt/v1/usage` | GET `http://127.0.0.1:8446/usage` внутри pod |
 | GET `/chatgpt/v1/models` | GET `https://api.openai.com/v1/models` |
 | POST `/chatgpt/v1/responses` | POST `https://api.openai.com/v1/responses` |
 
@@ -23,9 +24,35 @@
 
 Клиент отправляет только `Authorization: Bearer <GATEWAY_TOKEN>`. Это отдельный ключ ainep, он не является access token OpenAI. Несколько Authorization, x-api-key или одновременно переданный x-gateway-token отклоняются. Сравнение ключа — как в общем proxy, по хешу с timingSafeEqual.
 
-После авторизации шлюза, проверки маршрута и всего тела провайдер запрашивает актуальный access token у chatgpt-auth. Upstream получает новый `Authorization: Bearer <OpenAI access token>`. Входящий заголовок Authorization не копируется. Ключ шлюза не уходит в OpenAI, токены OpenAI не возвращаются клиенту.
+На маршрутах models и responses после проверки ключа, маршрута и тела провайдер запрашивает актуальный access token у chatgpt-auth. Upstream получает новый `Authorization: Bearer <OpenAI access token>`. Входящий заголовок Authorization не копируется. Ключ шлюза не уходит в OpenAI, токены OpenAI не возвращаются клиенту.
 
 Глобальный GATEWAY_TOKEN общий для ainep. Claude сохраняет свою существующую схему x-gateway-token плюс клиентский OAuth; ChatGPT использует Bearer ключа шлюза. Схема выбирается по точному маршруту, HTTP-запрос не может выбрать хранилище или аккаунт.
+
+## Остаток лимитов Codex
+
+`GET /chatgpt/v1/usage` запрашивает `account/rateLimits/read` у Codex. Пример ответа HTTP 200 для подписки с одним недельным окном приведён ниже.
+
+```json
+{
+  "checked_at": 1797480000,
+  "groups": {
+    "codex": {
+      "name": "Codex",
+      "weekly": {
+        "used_percent": 55,
+        "remaining_percent": 45,
+        "resets_at": 1797896466
+      }
+    }
+  }
+}
+```
+
+Контракт изменился. Вместо `checkedAt` используйте `checked_at`, вместо `primary` и `secondary` выбирайте `groups.codex.five_hours` или `groups.codex.weekly`. Ключ определяется по длительности окна (300 или 10 080 минут), независимо от порядка в ответе Codex. Неизвестная длительность и дублирование окна дают 502. Если окно отсутствует, его ключ пропускается. Время в `checked_at` и `resets_at` указано в секундах Unix. При неизвестной дате сброса `resets_at` равно `null`. Источник — отдельная сессия Codex. Процент остатка не подтверждает доступ к конкретной модели, дату оплаты или остаток денежных кредитов.
+
+Работник принимает только фиксированный запрос, без ключей клиента и сессии генерации. Он запускает официальный CLI через stdio при отсутствии свежего результата. Одновременные чтения используют один процесс, при уходе последнего клиента процесс останавливается. Успешный ответ хранится в памяти до пяти минут, максимум до ближайшего сброса. Изменение файла входа инвалидирует кэш. Внешний ответ содержит `Cache-Control: no-store`. Фонового опроса и принудительного обновления через query нет.
+
+Без входа возвращается 503 `codex_auth_required`. При ошибке протокола, отсутствии обоих окон или превышении 20 секунд работник возвращает 502 `codex_usage_unavailable`. При недоступном работнике шлюз возвращает 502 `upstream_error`. Ошибки не кэшируются. Подготовка и ограничения авторизации описаны в [руководстве по деплою](deployment.md#лимиты-codex).
 
 ## Закрытая схема POST
 
@@ -175,7 +202,7 @@ GET models возвращает JSON OpenAI без преобразования 
 
 Клиент считает генерацию успешной только после response.completed; response.failed, response.incomplete и преждевременное завершение потока означают отдельные исходы. После начала потока gateway может только прервать передачу при сетевой ошибке или deadline.
 
-Upstream HTTP-ошибки передаются с исходными статусом и телом, в том числе 401/403/429. Шлюз формирует content-type для POST, accept, accept-encoding: identity и серверный authorization. Для POST разрешён заголовок OpenAI-Beta с единственным значением responses_multi_agent=v1. В ответе разрешены content-type, x-request-id, retry-after, x-ratelimit-*; gateway добавляет cache-control: no-store. Cookies, forwarding, credentials, content-length/content-encoding не копируются.
+Upstream HTTP-ошибки передаются с исходными статусом и телом, в том числе 401/403/429. Шлюз формирует content-type для POST, accept, accept-encoding: identity и серверный authorization. Для POST разрешён заголовок OpenAI-Beta с единственным значением responses_multi_agent=v1. В ответе разрешены content-type, x-request-id, retry-after, x-ratelimit-*; для каждого из окон x-codex-primary и x-codex-secondary также передаются used-percent, window-minutes и reset-at, если они пришли от OpenAI. Gateway добавляет cache-control: no-store. Cookies, forwarding, credentials, content-length/content-encoding не копируются.
 
 ## Ошибки ainep
 
@@ -227,7 +254,7 @@ Upstream HTTP-ошибки передаются с исходными стату
 
 ## Сохраняемые ограничения
 
-16 MiB до/после распаковки, общий deadline 10 минут от начала чтения тела до конца ответа и idle timeout 60 секунд. GATEWAY_REQUEST_TIMEOUT_MS меняет deadline. GATEWAY_MAX_IN_FLIGHT задаёт общий лимит активных API-запросов Claude/ChatGPT (default 16), включая SSE; пробы не учитываются, очереди нет. Проверка TLS включена. Origin фиксирован, клиент не управляет URL назначения. Неподдерживаемое тело не отправляется upstream; OAuth для него не запрашивается. Хранилище не содержит диалоги; журнал содержит только provider/route/status/durationMs. CONNECT allowlist Claude не расширяется.
+16 MiB до/после распаковки, общий deadline 10 минут от начала чтения тела до конца ответа и idle timeout 60 секунд. GATEWAY_REQUEST_TIMEOUT_MS меняет deadline. GATEWAY_MAX_IN_FLIGHT задаёт общий лимит активных API-запросов Claude/ChatGPT (default 16), включая SSE; пробы не учитываются, очереди нет. Проверка TLS включена. Origin фиксирован, клиент не управляет URL назначения. Неподдерживаемое тело не отправляется upstream; OAuth для него не запрашивается. Хранилище не содержит диалоги; [журнал API](../README.md#журнал-api) содержит provider/route/status/responseMs/durationMs/outcome и для SSE дополнительно streamOutcome. CONNECT allowlist Claude не расширяется.
 
 Проверки реализации: локальный mock, искусственные credentials и временное хранилище; оба HTTP-метода, авторизация, отсутствие OAuth/inference при отказе, точные байты, SSE/отмена, ошибки и refresh, регрессии Claude. Отдельно: image/file sources и лимиты base64; полный function/custom цикл с namespaces/additional_tools; возврат reasoning.encrypted_content и assistant.phase без изменений; web-search items/citations; JSON Schema с произвольными ключами; отказы для неизвестных вложенных полей и функций, запрещённых режимом подписки. Реальный аккаунт не используется в автоматических тестах.
 

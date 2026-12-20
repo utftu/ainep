@@ -1,6 +1,6 @@
 # OCI-образ для k3s
 
-Dockerfile собирает сервер ainep. Результат — OCI Image Layout archive `dist/ainep-0.3.0-linux-amd64.oci.tar`. Образ не содержит OAuth, ключ шлюза, сертификаты, исходники, тесты и отчёты. Compose и Kubernetes-манифесты в этот модуль не входят.
+Dockerfile собирает сервер ainep. Результат — OCI Image Layout archive `dist/ainep-0.3.0-linux-amd64.oci.tar`. Образ не содержит OAuth, ключ шлюза, серверные TLS-сертификаты, исходники, тесты и отчёты. Compose и Kubernetes-манифесты в этот модуль не входят.
 
 ## Сборка
 
@@ -15,7 +15,7 @@ docker buildx build --platform linux/amd64 --provenance=false \
 
 Требуется buildx builder с поддержкой OCI exporter. OCI-формат задаётся явно через `type=oci`; `--provenance=false` оставляет в архиве только образ без отдельного attestation manifest. Архив создаётся локально, без публикации в registry. Подробнее — [OCI exporter Docker Build](https://docs.docker.com/build/exporters/oci-docker/).
 
-Для ARM64 используйте `--platform linux/arm64` и соответствующее имя архива. Архитектура образа должна соответствовать узлу k3s. Builder выполняет frozen install, check, test и build. В runtime копируются JS-сборка, production node_modules, LICENSE и официальный Antigravity CLI 1.5.27 для целевой архитектуры. Dockerfile сверяет SHA-512 архива CLI перед распаковкой. Bun зафиксирован на версии 1.3.0 и digest образа; приложение не требует Bun на самом узле k3s.
+Для ARM64 используйте `--platform linux/arm64` и соответствующее имя архива. Архитектура образа должна соответствовать узлу k3s. Builder выполняет frozen install, check, test и build. В runtime копируются JS-сборка, production node_modules, LICENSE и официальный Antigravity CLI 1.5.27 для целевой архитектуры. Dockerfile сверяет SHA-512 архива CLI перед распаковкой. В том же образе поставляется Codex CLI 0.166.0 с проверкой SHA-256 отдельно для amd64 и arm64. Для проверки HTTPS в Codex используется набор корневых сертификатов Bun из сборочного образа. [Настройка отдельной сессии](deployment.md#лимиты-codex). Bun зафиксирован на версии 1.3.0 и digest образа; приложение не требует Bun на самом узле k3s.
 
 Стадии зависимостей и build используют BUILDPLATFORM, runtime — выбранную целевую платформу. Текущие production-зависимости desy/h11/utftu содержат JavaScript без native addons, поэтому JS-сборку и зависимости можно копировать между архитектурами. При появлении нативных зависимостей эту схему нужно пересмотреть.
 
@@ -42,6 +42,7 @@ Entry point: `bun /app/ainep.js`. Kubernetes command переопределят�
 | Режим | args | Порт по умолчанию |
 | --- | --- | --- |
 | Единый API Claude/ChatGPT + CONNECT | отсутствуют | 8443/TCP |
+| Лимиты Codex | `["codex-worker"]` | 8446, только loopback внутри pod |
 | Работник Antigravity | `["antigravity-worker"]` | 8445, только loopback внутри pod |
 | Отдельный CONNECT, совместимый режим | `["connect"]` | 8444/TCP |
 | Версия/справка | `["--version"]` / `["--help"]` | — |
@@ -95,8 +96,6 @@ OCI-архив проверен отдельно: oci-layout 1.0.0, OCI media ty
 На текущем Mac Linux amd64 через Rosetta воспроизводимо обрезает дробные числа даже в чистом Bun 1.3.0; native Linux ARM64 этого не делает. Это соответствует описанному [сбою Rosetta](https://github.com/oven-sh/bun/issues/19677). Поэтому тесты выполняются на BUILDPLATFORM; проверки amd64-контейнера здесь подтверждают перечисленные HTTP/TLS-сценарии с целочисленными настройками, но не числовую семантику под этой эмуляцией. Запуск на настоящем Linux amd64 узле остаётся непроверенным.
 
 Сборка общего API/CONNECT-входа 2026-11-29 прошла 121 тест в native builder. На единственном опубликованном порту 8443 контейнера проверены TLS, API/health, CONNECT 407/403 без обращения к внешним серверам, exec readiness probe с проверкой DNS-имени/CA и SIGTERM. OCI blobs и checksum проверены; образ не содержит ramm. Деплой на ceph подготовлен по [инструкции](deployment.md), но серверный прогон не выполнялся.
-
-Последующая сборка 2026-11-29 добавляет экспериментальные `login/status/logout gemini` и включает 158 успешных тестов в native Linux builder. OCI linux/amd64 пересобран, digest/размер каждого blob проверены; SHA-256 архива записан рядом в `.tar.sha256`. В runtime с `--network none` проверены help, status, local logout и отмена login через SIGTERM с освобождением session.lock без создания credentials. Google/настоящий аккаунт в smoke не использовались. Новый auth store — `${AINEP_AUTH_DIR}/gemini`, то есть `/data/gemini`; для interactive login callback 51121 остаётся loopback внутри контейнера и не публикуется штатным Deployment. HTTP `/gemini` и реальный вход пока не проверены/не подключены.
 
 Файлы модуля: Dockerfile, .dockerignore и этот документ. В build context разрешены только Dockerfile, манифест/lockfile, tsconfig, LICENSE и TypeScript-файлы src. Это исключает .env, JSON-хранилища, приватные ключи и отчёты до передачи контекста Docker daemon. Итоговый runtime дополнительно получает только явно скопированные файлы.
 

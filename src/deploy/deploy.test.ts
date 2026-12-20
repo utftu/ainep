@@ -9,7 +9,7 @@ import { checkDeploymentInput, createDeployment, readArtifact, sourceImage } fro
 async function createArchive(directory: string, architecture: string): Promise<string> {
   const root = join(directory, architecture);
   await mkdir(join(root, "blobs/sha256"), { recursive: true });
-  const config = JSON.stringify({ os: "linux", architecture, config: { Labels: { "com.utftu.ainep.antigravity-worker": "1" }, User: "1000:1000", Entrypoint: ["bun", "/app/ainep.js"] } });
+  const config = JSON.stringify({ os: "linux", architecture, config: { Labels: { "com.utftu.ainep.antigravity-worker": "1", "com.utftu.ainep.codex-worker": "1" }, User: "1000:1000", Entrypoint: ["bun", "/app/ainep.js"] } });
   const configHash = createHash("sha256").update(config).digest("hex");
   const manifest = JSON.stringify({ config: { digest: `sha256:${configHash}` }, layers: [] });
   const manifestHash = createHash("sha256").update(manifest).digest("hex");
@@ -53,6 +53,16 @@ test("deployment validates a synthetic OCI artifact and derives its immutable im
     expect(worker.ports).toBeUndefined();
     expect(worker.volumeMounts.map((volume: any) => volume.mountPath)).toEqual(["/home/bun", "/tmp"]);
     expect(worker.securityContext.capabilities.drop).toEqual(["ALL"]);
+    const codex = pod.containers[2];
+    expect(codex).toMatchObject({
+      name: "codex", image: input.image, args: ["codex-worker"], imagePullPolicy: "Never",
+      securityContext: { readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
+    });
+    expect(codex.ports).toBeUndefined();
+    expect(codex.env.every((item: any) => item.valueFrom === undefined)).toBe(true);
+    expect(codex.volumeMounts.map((volume: any) => volume.name)).toEqual(["codex-home", "codex-tmp"]);
+    expect(pod.volumes).toContainEqual({ name: "codex-home", hostPath: { path: "/apps/ainep/codex", type: "Directory" } });
+    expect(JSON.stringify(pod.containers.slice(0, 2))).not.toContain("codex-home");
     for (const [probe, path] of [["startupProbe", "/ping"], ["livenessProbe", "/ping"], ["readinessProbe", "/ready"]] as const) {
       const command = pod.containers[0][probe].exec.command;
       expect(command.slice(0, 2)).toEqual(["bun", "--eval"]);

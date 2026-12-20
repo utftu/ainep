@@ -1,6 +1,6 @@
 # ainep
 
-Шлюз запросов к AI-провайдерам с отдельными маршрутами и закрытыми схемами. Claude на `/claude` передаёт клиентский OAuth Bearer к фиксированному upstream; его credentials управляет клиент. ChatGPT на `/chatgpt` использует серверный OAuth разрешённой подписки и отдельный ключ доступа к шлюзу. Antigravity на `/antigravity/openai` выполняет текстовые задачи через официальный CLI по личной подписке.
+Шлюз запросов к AI-провайдерам с отдельными маршрутами и закрытыми схемами. Claude на `/claude` передаёт клиентский OAuth Bearer к фиксированному upstream; его credentials управляет клиент. ChatGPT на `/chatgpt` использует серверный OAuth разрешённой подписки и отдельный ключ доступа к шлюзу. Antigravity на `/antigravity/openai` принимает текст и изображения через официальный CLI по личной подписке.
 
 ## Установка npm-пакета
 
@@ -47,6 +47,7 @@ ainep logout chatgpt
 
 | Метод | Маршрут | Формат |
 | --- | --- | --- |
+| GET | `/chatgpt/v1/usage` | Проценты и даты сброса лимитов отдельной сессии Codex |
 | GET | `/chatgpt/v1/models` | Каталог OpenAI с массивом models |
 | POST | `/chatgpt/v1/responses` | Responses API, SSE |
 
@@ -70,36 +71,142 @@ model/input/stream/store обязательны, input — непустой ма
 
 Генерация изображений, hosted MCP, Code Interpreter, tool_search, temperature/top_p/max_output_tokens и другие запрещённые режимом подписки функции отклоняются. Доступность моделей и функций для конкретного аккаунта определяет OpenAI. Отсутствие входа, разрешения на план или busy хранилища дают безопасный 503; upstream-ошибки передаются с исходным телом/статусом, повторов нет.
 
+Для проверки лимитов войдите в тот же аккаунт в [контейнере Codex](docs/deployment.md#лимиты-codex). Снимок обновляется по запросу и хранится до пяти минут. Обработка моделей и диалогов работает независимо от входа Codex.
+
+```sh
+curl --fail-with-body https://ainep.utftu.com/chatgpt/v1/usage \
+  -H "Authorization: Bearer $GATEWAY_TOKEN"
+```
+
 Подробные схемы и коды ошибок: [docs/chatgpt-contract.md](docs/chatgpt-contract.md). Хранение, refresh и перенос на VPS: [docs/chatgpt-auth.md](docs/chatgpt-auth.md).
 
 ## Antigravity по личной подписке
 
-`POST /antigravity/openai/v1/responses` принимает одну текстовую задачу для официального агента Google. В OpenAI SDK задайте `base_url="https://ainep.utftu.com/antigravity/openai/v1"`, передайте ключ ainep как `api_key` и вызовите `client.responses.create(model="antigravity", input="Объясни этот diff …")`. Текст доступен в `response.output_text`. Модель внутри агента определяет конфигурация официального CLI.
+`GET /antigravity/openai/v1/models` возвращает доступные модели текущего аккаунта. Используйте тот же ключ шлюза, что и для задач. Запрос не принимает тело и query-параметры.
+
+```sh
+curl --fail-with-body https://ainep.utftu.com/antigravity/openai/v1/models \
+  -H "Authorization: Bearer $GATEWAY_TOKEN"
+```
+
+Пример фрагмента каталога
+
+```json
+{
+  "models": [
+    { "slug": "gemini-4-neon-high", "display_name": "Gemini Neon (High)" }
+  ]
+}
+```
+
+Для обоих каталогов, ChatGPT и Antigravity, читайте `models[].slug` и `models[].display_name`. ChatGPT сохраняет дополнительные сведения провайдера. Для получения каталога Antigravity используйте HTTP GET, поскольку метод OpenAI SDK `models.list()` ожидает массив `data`.
+
+В поле `model` передайте точное значение `slug`. Работник сверит его с каталогом и передаст его [официальному CLI](https://antigravity.google/docs/cli/reference/) через настройки ACP для обоих вариантов ввода. Для автоматического выбора передайте `"antigravity"`. Этот псевдоним работает без чтения каталога и не входит в список. В JSON и событиях SSE поле `response.model` содержит запрошенное значение.
+
+Каталог читается через `agy models` по запросу. Одновременные обращения к списку и проверка выбора модели используют один кэш на пять минут. После смены аккаунта список может оставаться прежним до истечения кэша. Неизвестный идентификатор возвращает HTTP 400 `unsupported_model` до начала генерации. Ошибка чтения каталога возвращает 502 `antigravity_models_unavailable`, отсутствие входа — 503 `antigravity_auth_required`. Ошибки не кэшируются.
+
+`POST /antigravity/openai/v1/responses` принимает одну задачу для официального агента Google. В OpenAI SDK задайте `base_url="https://ainep.utftu.com/antigravity/openai/v1"`, передайте ключ ainep как `api_key` и вызовите `client.responses.create(model="antigravity", input="Объясни этот diff …")`. Текст доступен в `response.output_text`.
 
 ```sh
 curl --fail-with-body https://ainep.utftu.com/antigravity/openai/v1/responses \
   -H "Authorization: Bearer $GATEWAY_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"antigravity","input":"Ответь одним словом: готово"}'
+  -d '{"model":"gemini-4-neon-high","input":"Ответь одним словом: готово"}'
 ```
 
-Для SSE добавьте `"stream": true` и используйте `curl -N`. Части текста приходят в `response.output_text.delta`, итог в `response.completed`, ошибка агента в `response.failed`. При отсутствии входа работник возвращает `antigravity_auth_required` (HTTP 503 для JSON). Другие ошибки выполнения дают HTTP 502 для JSON. Работник обслуживает одну задачу одновременно, при занятости отдаёт 429. Доступны поля `model`, `input` и `stream`. Каждый запрос начинает отдельный разговор. Файлы, терминал, MCP и веб-инструменты ограничены правилами разрешений CLI. Для генерации нужна активная сессия официального CLI в контейнере работника. [Вход на ceph](docs/deployment.md#личный-аккаунт-antigravity) · [Протокол headless CLI](https://antigravity.google/docs/cli/headless/)
+### Продолжение диалога Antigravity
 
-## Экспериментальный OAuth Antigravity
+Для первого хода отправьте обычный запрос. Возьмите `id` из завершённого JSON-ответа или `response.id` из события `response.completed`. Передайте его в `previous_response_id` вместе с той же моделью и только новым вводом. Без этого поля начнётся новый диалог. При сжатии истории отправьте сводку и новые сообщения в новый диалог.
 
-Добавлен экспериментальный модуль авторизации личной подписки Google:
+Каждый ID действует до начала следующего шага. При обрыве после отправки шага потребуется восстановить контекст из локальной истории. Неизвестный, чужой или использованный ID даёт 404 `previous_response_not_found`, смена модели даёт 409 `previous_response_model_mismatch`. Если сам CLI потерял сессию после открытия SSE, проверьте `response.failed`. Ошибки 413 и 409 сохраняют ID.
+
+### Ограничение входного текста Antigravity
+
+На один ход допускается **184 320 байт (180 КиБ)** текста в UTF-8. Для строки учитывается весь `input`, для массива суммируются значения `text` всех блоков `input_text`. Подсчёт идёт после распаковки и разбора JSON. Экранирование JSON и base64 изображений не входят в этот счётчик. Для всего тела по-прежнему действует отдельный лимит 16 МиБ по умолчанию.
+
+При превышении работник вернёт HTTP 413 с JSON до запуска `agy`, в том числе при `stream: true`. Пример для 193 457 байт
+
+```json
+{
+  "error": {
+    "type": "invalid_request_error",
+    "code": "input_too_large",
+    "message": "Antigravity input text is 193457 UTF-8 bytes. Maximum is 184320 bytes.",
+    "limit_bytes": 184320,
+    "actual_bytes": 193457
+  }
+}
+```
+
+Клиенту стоит обрабатывать `input_too_large` до чтения SSE, сокращать историю и результаты инструментов до `limit_bytes`, сохраняя обязательные инструкции и схемы. Повторять тот же запрос без изменений бессмысленно. Превышение общего лимита HTTP-тела даёт отдельную ошибку `body_too_large`.
+
+Это защитный порог шлюза для одного шага `agy`. Он оставляет место под служебные данные агента. [Контекст модели](https://antigravity.google/docs/learn/context-and-tokens/) также расходуется на инструкции, инструменты и историю. Фактический бюджет зависит от версии CLI и модели. [Измерения на ceph](docs/decisions.md#защита-входного-текста-antigravity)
+
+### Изображения на входе
+
+Чтобы отправить картинку, передайте в `input` массив из одного сообщения с `role: "user"`. В `content` можно чередовать блоки `input_text` и `input_image`. Порядок сохраняется. Например, чтобы отправить локальный файл `screen.png`, выполните
 
 ```sh
-bun src/proxy/main.ts login gemini
-bun src/proxy/main.ts status gemini
-bun src/proxy/main.ts logout gemini
+bun -e '
+  const data = Buffer.from(await Bun.file("screen.png").arrayBuffer()).toString("base64")
+  console.log(JSON.stringify({
+    model: "gemini-4-neon-high",
+    input: [{ role: "user", content: [
+      { type: "input_text", text: "Что на скриншоте?" },
+      { type: "input_image", image_url: "data:image/png;base64," + data }
+    ] }]
+  }))' | curl --fail-with-body https://ainep.utftu.com/antigravity/openai/v1/responses \
+  -H "Authorization: Bearer $GATEWAY_TOKEN" \
+  -H 'Content-Type: application/json' --data-binary @-
 ```
 
-Для входа и обновления токенов задайте `GEMINI_OAUTH_CLIENT_ID` и `GEMINI_OAUTH_CLIENT_SECRET` своей регистрации Google OAuth в окружении процесса. Для `status` и `logout` эти параметры не нужны.
+Шлюз принимает inline PNG, JPEG, WebP и GIF. Он проверяет base64 и сигнатуру формата. Поддержка конкретной картинки зависит от модели. Допустимо указать `detail: "auto"` или опустить это поле. Внешние ссылки, пути, `file_id` и другие уровни `detail` дают HTTP 400. Лимит по умолчанию составляет 16 МиБ на весь JSON с учётом base64. Изображения обрабатывает [официальный агент через ACP](https://antigravity.google/docs/ide/extensions/acp/). В ответе возвращается текст.
 
-В сборке: `bun dist/ainep.js login gemini`. Хранилище — `~/apps/ainep/gemini` или подкаталог `gemini` в AINEP_AUTH_DIR; credentials ChatGPT не меняются. Callback — loopback `localhost:51121/oauth-callback`. Logout локальный, без отзыва общего Google grant. Ключ шлюза этим командам не нужен.
+### Ответ и ограничения
 
-Реальный вход и доступ подписки пока не проверены; `status` показывает только сохранённую OAuth-сессию. Для задач через `/antigravity` вход выполняется отдельно в `agy`. Контракт, refresh и ограничения — [docs/gemini-auth.md](docs/gemini-auth.md).
+Для SSE добавьте `"stream": true` и используйте `curl -N`. Части текста приходят в `response.output_text.delta`, итог в `response.completed`, ошибка агента в `response.failed`. При отсутствии входа работник возвращает `antigravity_auth_required` (HTTP 503 для JSON). Другие ошибки выполнения дают HTTP 502 для JSON. Работник обслуживает одну задачу одновременно, при занятости отдаёт 429. Доступны поля `model`, `input`, `stream` и `previous_response_id`. Без ID предыдущего ответа начинается отдельный разговор. Файлы, терминал, MCP и веб-инструменты ограничены правилами разрешений CLI. Для генерации нужна активная сессия официального CLI в контейнере работника. [Вход на ceph](docs/deployment.md#личный-аккаунт-antigravity) · [Протокол headless CLI](https://antigravity.google/docs/cli/headless/)
+
+## Лимиты подписок
+
+Оба маршрута принимают GET без тела и query. Передавайте ключ шлюза в `Authorization`.
+
+```sh
+curl --fail-with-body https://ainep.utftu.com/antigravity/openai/v1/usage \
+  -H "Authorization: Bearer $GATEWAY_TOKEN"
+```
+
+Пример ответа Antigravity с двумя группами моделей
+
+```json
+{
+  "checked_at": 1797708000,
+  "groups": {
+    "gemini": {
+      "name": "Gemini Models",
+      "five_hours": { "used_percent": 2.003, "remaining_percent": 97.997, "resets_at": 1797708353 },
+      "weekly": { "used_percent": 1.431, "remaining_percent": 98.569, "resets_at": 1798295153 }
+    },
+    "third_party": {
+      "name": "Claude and GPT models",
+      "five_hours": { "used_percent": 0, "remaining_percent": 100, "resets_at": null },
+      "weekly": { "used_percent": 0, "remaining_percent": 100, "resets_at": null }
+    }
+  }
+}
+```
+
+| Маршрут | Ключи групп | Источник |
+| --- | --- | --- |
+| `/antigravity/openai/v1/usage` | `groups.gemini`, `groups.third_party` | `agy usage --json` |
+| `/chatgpt/v1/usage` | `groups.codex` | `account/rateLimits/read` |
+
+**Изменение контракта ChatGPT.** Клиентам со старым ответом `checkedAt`, `primary`, `secondary` нужно перейти на [новую схему](docs/chatgpt-contract.md#остаток-лимитов-codex). Например, недельный остаток доступен в `groups.codex.weekly.remaining_percent`.
+
+Каждая группа содержит `name` и доступные окна `five_hours` и `weekly`. Отсутствующие группы и окна пропускаются. Проценты округлены до трёх знаков после запятой. Время проверки `checked_at` и сброса `resets_at` указано в секундах Unix. Неизвестное время сброса обозначено `null`.
+
+Работники получают данные только по запросу, без генерации и фонового опроса. У каждого собственный кэш в памяти до пяти минут или ближайшего сброса. Одновременные запросы используют одно чтение. После смены аккаунта Antigravity старый снимок может сохраняться до истечения кэша. Ошибки не кэшируются. Внешние ответы содержат `Cache-Control: no-store`.
+
+Если требуется вход, работник Antigravity возвращает 503 `antigravity_auth_required`. При ошибке CLI, неподдерживаемой схеме или превышении 20 секунд он возвращает 502 `antigravity_usage_unavailable`. При недоступном работнике шлюз возвращает 502 `upstream_error`.
 
 ## Сервер
 
@@ -178,7 +285,21 @@ metadata сохраняется: прежнее удаление отменен�
 
 Входящие cookies, forwarding-заголовки и заголовки SDK не копируются. Из ответа передаются content-type, request-id, retry-after, anthropic-ratelimit-*; cookies и Content-Length/Content-Encoding не копируются. Ошибки upstream, включая 401/429, получает клиент. Повторов и OAuth refresh на сервере нет.
 
-Deadline 10 минут, включая SSE; idleTimeout 60 секунд. При отключении клиента upstream отменяется. После начала SSE ошибку передают обрывом потока, поэтому клиент должен проверять завершающее событие. Журнал содержит только provider/route/status/durationMs до начала ответа; тела и credentials в журнал не попадают.
+Deadline 10 минут, включая SSE. Idle timeout 60 секунд. При отключении клиента шлюз отменяет запрос к провайдеру. Клиент должен проверять завершающее событие SSE.
+
+## Журнал API
+
+Шлюз пишет в stdout одну строку JSON при завершении запроса. Для потока запись появляется после его закрытия или отмены. Пробы `/ping` и `/ready` пропускаются. Тела, URL, заголовки, токены и тексты ошибок в журнал не попадают.
+
+```json
+{"provider":"chatgpt","route":"responses","status":200,"responseMs":450,"durationMs":32400,"outcome":"complete","streamOutcome":"failed"}
+```
+
+В этом примере заголовки были готовы через 450 мс. За 32,4 секунды шлюз передал весь ответ с HTTP 200, но провайдер сообщил об ошибке генерации.
+
+- `responseMs` отсчитывается от начала обработки запроса до готовности заголовков. `durationMs` включает чтение тела ответа до конца или отмены. Эти времена измеряются на шлюзе.
+- `outcome` описывает обработку запроса. `complete` означает штатное завершение успешного HTTP-ответа, `error` — ошибочный HTTP-статус или сбой передачи, `cancelled` — отключение клиента, `timeout` — истечение срока запроса, `shutdown` — отказ или отмену при остановке шлюза.
+- `streamOutcome` присутствует только у SSE. Для ChatGPT и Antigravity завершающие события `response.completed`, `response.failed` и `response.incomplete` дают `completed`, `failed` и `incomplete`. У Claude `message_stop` даёт `completed`. Событие `error` даёт `failed` у всех провайдеров. Если шлюз не распознал завершающее событие, записывается `unconfirmed`. Одного конца потока или `[DONE]` для подтверждения недостаточно.
 
 ## Проверка
 

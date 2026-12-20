@@ -93,6 +93,9 @@ export async function readArtifact(path: string): Promise<DeploymentInput> {
   if (config.config.Labels?.["com.utftu.ainep.antigravity-worker"] !== "1") {
     throw new Error("Rebuild the OCI archive with the Antigravity worker before deployment");
   }
+  if (config.config.Labels?.["com.utftu.ainep.codex-worker"] !== "1") {
+    throw new Error("Rebuild the OCI archive with the Codex usage worker before deployment");
+  }
   const checksum = createHash("sha256").update(Buffer.from(await Bun.file(path).arrayBuffer())).digest("hex");
   return { archive: `/apps/ainep/releases/${checksum}.oci.tar`, checksum, manifest: digest.slice(7), image: `${sourceImage}-${digest.slice(7)}` };
 }
@@ -158,8 +161,27 @@ export function createDeployment(input: DeploymentInput): KubeResource[] {
               { name: "antigravity-home", mountPath: "/home/bun" },
               { name: "antigravity-tmp", mountPath: "/tmp" },
             ],
+          }, {
+            name: "codex", image: input.image, imagePullPolicy: "Never",
+            args: ["codex-worker"], workingDir: "/tmp",
+            env: [
+              { name: "HOME", value: "/home/bun" }, { name: "CODEX_HOME", value: "/home/bun/.codex" },
+              { name: "SSL_CERT_FILE", value: "/etc/ssl/certs/ca-certificates.crt" },
+            ],
+            readinessProbe: {
+              exec: { command: ["bun", "-e", 'process.exit((await fetch("http://127.0.0.1:8446/ready", {method:"HEAD",redirect:"error"})).ok ? 0 : 1)'] },
+              periodSeconds: 10, timeoutSeconds: 3,
+            },
+            securityContext: { readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
+            resources: { requests: { cpu: "20m", memory: "64Mi" }, limits: { memory: "512Mi" } },
+            volumeMounts: [
+              { name: "codex-home", mountPath: "/home/bun" },
+              { name: "codex-tmp", mountPath: "/tmp" },
+            ],
           }],
           volumes: [
+            { name: "codex-home", hostPath: { path: "/apps/ainep/codex", type: "Directory" } },
+            { name: "codex-tmp", emptyDir: { sizeLimit: "128Mi" } },
             { name: "antigravity-home", hostPath: { path: "/apps/ainep/antigravity", type: "Directory" } },
             { name: "antigravity-tmp", emptyDir: { sizeLimit: "256Mi" } },
             { name: "auth", hostPath: { path: authPath, type: "Directory" } },

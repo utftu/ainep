@@ -8,7 +8,7 @@ import { gzipSync } from "node:zlib";
 
 import { getChatGptAccessToken } from "../../chatgpt-auth/chatgpt-auth.ts";
 import { ChatGptAuthError, type ChatGptAuthErrorCode, openChatGptStore } from "../../chatgpt-auth/storage.ts";
-import { type ProxyOptions, startProxy } from "../../proxy/proxy.ts";
+import { type ProxyEvent, type ProxyOptions, startProxy } from "../../proxy/proxy.ts";
 
 const gatewayToken = "fixture-gateway-key-0000000000000000000000";
 const accessToken = "fixture-openai-access-token";
@@ -89,6 +89,26 @@ test("ChatGPT forwards exact POST bytes and GET catalog with server OAuth and no
   expect(JSON.stringify(logs)).not.toContain(accessToken);
   expect(JSON.stringify(logs)).not.toContain(gatewayToken);
   expect(logs).toHaveLength(2);
+});
+
+test("ChatGPT exposes only the subscription windows supplied by OpenAI on success and exhaustion", async () => {
+  for (const status of [200, 429]) {
+    const headers = {
+      "x-codex-primary-used-percent": "100", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-at": "1893531600",
+      "x-codex-secondary-used-percent": "0", "x-codex-secondary-window-minutes": "10080", "x-codex-secondary-reset-at": "1894136400",
+    };
+    const gateway = startGateway(startMock(() => new Response(status === 200 ? "data: {}\n\n" : "{}", {
+      status, headers: { ...headers, "content-type": status === 200 ? "text/event-stream" : "application/json", "x-codex-turn-state": "private" },
+    })));
+    const response = await send(gateway);
+    expect(response.status).toBe(status);
+    for (const [name, value] of Object.entries(headers)) expect(response.headers.get(name)).toBe(value);
+    expect(response.headers.has("x-codex-turn-state")).toBe(false);
+    await response.text();
+  }
+  const response = await send(startGateway(startMock(() => createStream({}))));
+  expect(response.headers.has("x-codex-primary-used-percent")).toBe(false);
+  await response.text();
 });
 
 test("ChatGPT rejects ambiguous/missing gateway credentials and unknown routes before OAuth", async () => {
@@ -253,9 +273,10 @@ test("ChatGPT streams the first SSE event without buffering the whole response",
 });
 
 test("ChatGPT recognizes real SSE framing when Content-Type is missing and replays the exact prefix", async () => {
+  const logs: ProxyEvent[] = [];
   const stream = new TransformStream();
   const writer = stream.writable.getWriter();
-  const gateway = startGateway(startMock(() => new Response(stream.readable)));
+  const gateway = startGateway(startMock(() => new Response(stream.readable)), { log: (event) => logs.push(event) });
   const pending = send(gateway);
   const prefix = ': keepalive\n\nevent: response.created\ndata: {"type":"response.created"}\n\n';
   const written = writer.write(new TextEncoder().encode(prefix));
@@ -269,8 +290,30 @@ test("ChatGPT recognizes real SSE framing when Content-Type is missing and repla
   const ending = writer.write(new TextEncoder().encode(final));
   expect(new TextDecoder().decode((await reader.read()).value)).toBe(final);
   await ending;
+  expect(logs).toHaveLength(0);
   await writer.close();
   expect((await reader.read()).done).toBe(true);
+  expect(logs).toMatchObject([{ provider: "chatgpt", status: 200, outcome: "complete", streamOutcome: "completed" }]);
+});
+
+test("ChatGPT distinguishes model outcomes from HTTP delivery and preserves the exact SSE bytes", async () => {
+  const logs: ProxyEvent[] = [];
+  let wire = "";
+  const gateway = startGateway(startMock(() => new Response(wire, {
+    headers: { "content-type": "text/event-stream; charset=utf-8", "x-request-id": "private-fixture" },
+  })), { log: (event) => logs.push(event) });
+  for (const [type, streamOutcome] of [
+    ["response.completed", "completed"], ["response.failed", "failed"], ["response.incomplete", "incomplete"],
+    ["error", "failed"], ["response.output_text.delta", "unconfirmed"],
+  ] as const) {
+    wire = "data: " + JSON.stringify({ type, text: "private-fixture 🐈" }) + "\r\n\r\ndata: [DONE]\r\n\r\n";
+    const response = await send(gateway);
+    expect(await response.bytes()).toEqual(new TextEncoder().encode(wire));
+    expect(logs.splice(0)).toEqual([{
+      provider: "chatgpt", route: "responses", status: 200, outcome: "complete", streamOutcome,
+      responseMs: expect.any(Number), durationMs: expect.any(Number),
+    }]);
+  }
 });
 
 test("ChatGPT refuses missing-type JSON/text and explicit wrong Content-Type instead of labeling them SSE", async () => {

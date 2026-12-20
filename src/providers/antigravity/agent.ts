@@ -1,23 +1,94 @@
-import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import type { Readable } from "node:stream";
+import { promisify } from "node:util";
 
-export class AgentLoginRequired extends Error {}
+import { runAcp } from "./acp/acp.ts";
+import type { Continuation } from "./acp/sessions.ts";
+import { AgentLoginRequired, type Task } from "./antigravity.ts";
 
-const settings = JSON.stringify({ permissions: { deny: [
+const permissions = { deny: [
   "command(*)", "unsandboxed(*)", "read_file(*)", "write_file(*)",
   "read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)",
-] } });
+] };
 
-export async function* runTask(input: string, signal: AbortSignal, executable = "/usr/local/bin/agy"): AsyncGenerator<string> {
+const execute = promisify(execFile);
+
+export async function readCommand({ command, signal, executable = "/usr/local/bin/agy" }: {
+  command: "usage" | "models"; signal: AbortSignal; executable?: string;
+}): Promise<string> {
+  signal.throwIfAborted();
+  const args = command === "usage" ? ["usage", "--json"] : ["models"];
+  const result = await execute(executable, args, {
+    cwd: "/tmp", signal, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, encoding: "utf8",
+    env: { HOME: process.env.HOME, PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" },
+  }).catch((error: unknown) => {
+    const { stderr } = error as { stderr?: string };
+    if (stderr?.includes("Please sign in to view account usage") || stderr?.includes("Please sign in to view available models") ||
+      stderr?.includes("Verify your account to continue")) {
+      throw new AgentLoginRequired();
+    }
+    throw new Error("Antigravity command failed");
+  });
+  signal.throwIfAborted();
+  return result.stdout;
+}
+
+async function* readLines(stream: Readable, limit: number): AsyncGenerator<string> {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let pending = "";
+  let bytes = 0;
+  let events = 0;
+  for await (const chunk of stream) {
+    bytes += chunk.length;
+    if (bytes > limit) {
+      throw new Error("Agent output exceeded limit");
+    }
+    const piece = decoder.decode(chunk, { stream: true });
+    pending += piece;
+    if (!piece.includes("\n")) {
+      continue;
+    }
+    const lines = pending.split("\n");
+    pending = lines.pop()!;
+    for (const line of lines) {
+      if (!line.trim()) {
+        continue;
+      }
+      if (++events > 8192) {
+        throw new Error("Unexpected agent event");
+      }
+      yield line;
+    }
+  }
+  if ((pending + decoder.decode()).trim()) {
+    throw new Error("Incomplete agent event");
+  }
+}
+
+export async function* runTask({ task, signal, continuation, executable = "/usr/local/bin/agy", home = process.env.HOME }: {
+  task: Task; signal: AbortSignal; continuation?: Continuation; executable?: string; home?: string;
+}): AsyncGenerator<string> {
   const directory = await mkdtemp(join(tmpdir(), "ainep-task-"));
+  let profile: string | undefined;
   try {
     signal.throwIfAborted();
-    const child = spawn(executable, ["--input-format", "stream-json", "--output-format", "stream-json",
-      "--disable-slash-commands", "--mode", "plan", "--settings", settings, "--log-file", "/dev/null"], {
+    if (!home) {
+      throw new Error("Missing agent home");
+    }
+    const root = join(home, ".gemini", "antigravity-cli");
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    profile = await mkdtemp(join(root, "ainep-"));
+    await writeFile(join(profile, "settings.json"), JSON.stringify({
+      permissions, agentMode: "plan", toolPermission: "strict", disableSlashCommands: true, allowNonWorkspaceAccess: false,
+    }), { mode: 0o600 });
+    const args = ["acp", "--stdio", "--include-default-customizations=false", "--cli_dir_name", basename(profile)];
+    signal.throwIfAborted();
+    const child = spawn(executable, [...args, "--log-file", "/dev/null"], {
       cwd: directory, detached: true, stdio: ["pipe", "pipe", "ignore"],
-      env: { HOME: process.env.HOME, PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" },
+      env: { HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" },
     });
     const exited = new Promise<number | null>((resolve) => {
       child.once("error", () => resolve(null));
@@ -38,60 +109,19 @@ export async function* runTask(input: string, signal: AbortSignal, executable = 
     signal.addEventListener("abort", stop, { once: true });
     try {
       child.stdin.on("error", stop);
-      child.stdin.end(JSON.stringify({ event: "user", message: { content: input } }) + "\n");
-      const decoder = new TextDecoder("utf-8", { fatal: true });
-      let pending = "";
-      let bytes = 0;
-      let events = 0;
-      let delivered = "";
-      let result: string | undefined;
-      // The final string is authoritative. Only agent text is eligible for client-visible deltas.
-      for await (const chunk of child.stdout) {
-        bytes += chunk.length;
-        if (bytes > 4 * 1024 * 1024) {
-          throw new Error("Agent output exceeded limit");
-        }
-        pending += decoder.decode(chunk, { stream: true });
-        const lines = pending.split("\n");
-        pending = lines.pop()!;
-        for (const line of lines) {
-          if (!line.trim()) {
-            continue;
-          }
-          if (++events > 8192 || result !== undefined) {
-            throw new Error("Unexpected agent event");
-          }
-          const event = JSON.parse(line);
-          if (event.event === "step_update" && event.step_update?.step_type === "agent_response") {
-            const delta = event.step_update.text_delta;
-            if (typeof delta === "string" && delta.length > 0) {
-              delivered += delta;
-              yield delta;
-            }
-          } else if (event.event === "result") {
-            if (event.result?.status === "ERROR" && event.result.error === "authentication failed or timed out") {
-              throw new AgentLoginRequired();
-            }
-            if (event.result?.status !== "SUCCESS" || typeof event.result.response !== "string") {
-              throw new Error("Agent task failed");
-            }
-            result = event.result.response;
-          }
-        }
-      }
-      pending += decoder.decode();
-      if (pending.trim() || await exited !== 0 || !result || !result.startsWith(delivered)) {
-        throw new Error("Incomplete agent response");
-      }
-      if (result.length > delivered.length) {
-        yield result.slice(delivered.length);
-      }
+      yield* runAcp({
+        input: task.input, model: task.model, cwd: directory, stdin: child.stdin, continuation,
+        lines: readLines(child.stdout, 24 * 1024 * 1024),
+      });
     } finally {
       signal.removeEventListener("abort", stop);
       stop();
       await exited;
     }
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await Promise.all([
+      rm(directory, { recursive: true, force: true }),
+      profile && rm(profile, { recursive: true, force: true }),
+    ]);
   }
 }

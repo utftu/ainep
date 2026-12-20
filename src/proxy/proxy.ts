@@ -8,10 +8,13 @@ import { getChatGptAccessToken } from "../chatgpt-auth/chatgpt-auth.ts";
 import { getChatGptAuthDirectory } from "../chatgpt-auth/storage.ts";
 import { createChatGptProvider, type ChatGptTokenSource } from "../providers/chatgpt/chatgpt.ts";
 import { antigravityProvider } from "../providers/antigravity/antigravity.ts";
+import { codexProvider } from "../providers/codex/codex.ts";
 import { claudeProvider } from "../providers/claude/claude.ts";
 import type { Provider, ProviderError, ProviderRoute } from "../providers/provider.ts";
 
 import { sanitizeBody } from "../privacy/privacy.ts";
+
+import { SseObserver, type StreamOutcome } from "./sse.ts";
 
 export class ProxyConfigurationError extends Error {}
 
@@ -37,7 +40,10 @@ export type ProxyEvent = {
   provider: string;
   route: string;
   status: number;
+  responseMs: number;
   durationMs: number;
+  outcome: "complete" | "cancelled" | "timeout" | "shutdown" | "error";
+  streamOutcome?: StreamOutcome;
 };
 
 function checkLoopback(hostname: string): boolean {
@@ -126,23 +132,27 @@ async function readBody({ req, maxBodyBytes, signal, shutdown }: { req: Request;
   }
 }
 
-function trackResponse(body: ReadableStream<Uint8Array>, options: { signal: AbortSignal; finish: () => void }): ReadableStream<Uint8Array> {
+function trackResponse(body: ReadableStream<Uint8Array>, options: {
+  signal: AbortSignal;
+  sse?: SseObserver;
+  finish: (outcome: ProxyEvent["outcome"]) => void;
+}): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   let finished = false;
   let cancelling = false;
   let cancelled: Promise<void> | undefined;
-  function finish(): void {
+  function finish(outcome: ProxyEvent["outcome"]): void {
     if (finished) {
       return;
     }
     finished = true;
     options.signal.removeEventListener("abort", cancel);
-    options.finish();
+    options.finish(outcome);
   }
   function cancel(): Promise<void> {
     if (!cancelling) {
       cancelling = true;
-      cancelled = reader.cancel().catch(() => undefined).finally(finish);
+      cancelled = reader.cancel().catch(() => undefined).finally(() => finish("cancelled"));
     }
     return cancelled!;
   }
@@ -156,14 +166,15 @@ function trackResponse(body: ReadableStream<Uint8Array>, options: { signal: Abor
       if (chunk === undefined) {
         controller.error(new Error("Response stream interrupted"));
         if (!cancelling) {
-          finish();
+          finish("error");
         }
       } else if (chunk.done) {
         controller.close();
         if (!cancelling) {
-          finish();
+          finish("complete");
         }
       } else {
+        options.sse?.push(chunk.value);
         controller.enqueue(chunk.value);
       }
     },
@@ -173,15 +184,11 @@ function trackResponse(body: ReadableStream<Uint8Array>, options: { signal: Abor
   });
 }
 
-async function handleRequest(req: Request, options: Omit<Parameters<typeof forwardRequest>[1], "signal" | "expire"> & { requestTimeoutMs: number; maxInFlight: number }, lifecycle: Lifecycle): Promise<Response> {
-  if (lifecycle.draining) {
-    return createError({ status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" });
-  }
-  if (lifecycle.active >= options.maxInFlight) {
-    const response = createError({ status: 429, message: "Gateway is busy. Retry later", code: "gateway_busy" });
-    response.headers.set("retry-after", "1");
-    return response;
-  }
+async function handleRequest(req: Request, options: Omit<Parameters<typeof forwardRequest>[1], "signal" | "expire"> & {
+  requestTimeoutMs: number;
+  started: number;
+  log: ProxyOptions["log"];
+}, lifecycle: Lifecycle): Promise<Response> {
   const leave = lifecycle.enter();
   const deadline = new AbortController();
   const expiresAt = performance.now() + options.requestTimeoutMs;
@@ -192,23 +199,54 @@ async function handleRequest(req: Request, options: Omit<Parameters<typeof forwa
       deadline.abort();
     }
   }
-  function finish(): void {
+  function release(): void {
     clearTimeout(timer);
     leave();
   }
   let streaming = false;
   try {
     const response = await forwardRequest(req, { ...options, signal, expire });
+    const responseMs = Math.round(performance.now() - options.started);
+    const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+    const sse = options.log && type === "text/event-stream" ? new SseObserver(options.provider.id === "claude") : undefined;
+
+    function record(outcome: ProxyEvent["outcome"]): void {
+      if (signal.aborted) {
+        // The combined signal keeps the first reason even if cleanup outlasts another deadline.
+        if (deadline.signal.aborted && signal.reason === deadline.signal.reason) {
+          outcome = "timeout";
+        } else if (lifecycle.signal.aborted && signal.reason === lifecycle.signal.reason) {
+          outcome = "shutdown";
+        } else {
+          outcome = "cancelled";
+        }
+      } else if (outcome === "complete" && !response.ok) {
+        outcome = "error";
+      }
+      options.log?.({
+        provider: options.provider.id, route: options.route.name, status: response.status,
+        responseMs, durationMs: Math.round(performance.now() - options.started), outcome,
+        ...(sse ? { streamOutcome: sse.outcome } : {}),
+      });
+    }
+
     if (response.body === null) {
+      record("complete");
       return response;
     }
     const responseSignal = signal.aborted ? AbortSignal.any([req.signal, lifecycle.signal]) : signal;
-    const body = trackResponse(response.body, { signal: responseSignal, finish });
+    const body = trackResponse(response.body, {
+      signal: responseSignal, sse,
+      finish(outcome) {
+        release();
+        record(outcome);
+      },
+    });
     streaming = true;
     return new Response(body, { status: response.status, headers: response.headers });
   } finally {
     if (!streaming) {
-      finish();
+      release();
     }
   }
 }
@@ -444,7 +482,7 @@ export function startProxy(options: ProxyOptions): ProxyServer {
   if (!isAbsolute(directory)) {
     throw new ProxyConfigurationError("AINEP_AUTH_DIR must be an absolute path");
   }
-  const providers = [antigravityProvider, claudeProvider, createChatGptProvider({
+  const providers = [antigravityProvider, claudeProvider, codexProvider, createChatGptProvider({
     getAccessToken: options.chatGptAccessToken ?? ((signal) => getChatGptAccessToken({ directory, signal })),
   })];
   const maxBodyBytes = options.maxBodyBytes ?? 16 * 1024 * 1024;
@@ -478,15 +516,30 @@ export function startProxy(options: ProxyOptions): ProxyServer {
   const gatewayHash = createHash("sha256").update(options.gatewayToken).digest();
   const h11 = new H11();
   const routes = new Map<string, { provider: Provider; upstreamOrigin: string; route: ProviderRoute }>();
+  function logRejection(req: Request, status: number, elapsed: number, outcome: "error" | "shutdown"): void {
+    const match = routes.get(new URL(req.url).pathname);
+    const ms = Math.round(elapsed);
+    options.log?.({
+      provider: match?.provider.id ?? "rejected", route: match?.route.name ?? "rejected",
+      status, responseMs: ms, durationMs: ms, outcome,
+    });
+  }
+
   for (const id in options.upstreamOrigins) {
     if (!providers.some((provider) => provider.id === id)) {
       throw new ProxyConfigurationError("Unknown upstream provider override");
     }
   }
   h11.use(({ req }) => {
+    const started = performance.now();
     const probe = createProbe(req, lifecycle.draining);
     if (probe !== undefined) {
       return probe;
+    }
+    function reject(error: ProviderError, outcome: "error" | "shutdown" = "error"): Response {
+      const response = createError(error);
+      logRejection(req, response.status, performance.now() - started, outcome);
+      return response;
     }
     const match = routes.get(new URL(req.url).pathname);
     const scheme = match?.provider.gatewayAuth;
@@ -494,16 +547,21 @@ export function startProxy(options: ProxyOptions): ProxyServer {
       ? authenticate({ req, expectedHash: gatewayHash, scheme: "x-gateway-token" }) || authenticate({ req, expectedHash: gatewayHash, scheme: "bearer" })
       : authenticate({ req, expectedHash: gatewayHash, scheme });
     if (!authorized) {
-      return createError({ status: 401, message: "Unauthorized", code: "gateway_unauthorized" });
+      return reject({ status: 401, message: "Unauthorized", code: "gateway_unauthorized" });
     }
     if (lifecycle.draining) {
-      return createError({ status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" });
+      return reject({ status: 503, message: "Gateway is shutting down", code: "gateway_shutdown" }, "shutdown");
     }
     if (match === undefined || req.method !== match.route.method) {
-      return createError({ status: 404, message: "Route not supported" });
+      return reject({ status: 404, message: "Route not supported" });
+    }
+    if (lifecycle.active >= maxInFlight) {
+      const response = reject({ status: 429, message: "Gateway is busy. Retry later", code: "gateway_busy" });
+      response.headers.set("retry-after", "1");
+      return response;
     }
     return handleRequest(req, {
-      ...match, requestTimeoutMs, maxBodyBytes, maxInFlight, shutdown: lifecycle.signal,
+      ...match, requestTimeoutMs, maxBodyBytes, started, log: options.log, shutdown: lifecycle.signal,
     }, lifecycle);
   });
   for (const provider of providers) {
@@ -521,15 +579,13 @@ export function startProxy(options: ProxyOptions): ProxyServer {
   }
   h11.onNotFound = () => createError({ status: 404, message: "Route not supported" });
   h11.onError = () => createError({ status: 500, message: "Request could not be processed" });
-  h11.ee.on("response", ({ req, res, ms }) => {
+  h11.ee.on("response", ({ req, res, ms, error }) => {
     if (options.closeConnections) {
       res.headers.set("connection", "close");
     }
-    if (createProbe(req, false) !== undefined) {
-      return;
+    if (error !== undefined) {
+      logRejection(req, res.status, ms, "error");
     }
-    const match = routes.get(new URL(req.url).pathname);
-    options.log?.({ provider: match?.provider.id ?? "rejected", route: match?.route.name ?? "rejected", status: res.status, durationMs: Math.round(ms) });
   });
 
   const server = Bun.serve({
